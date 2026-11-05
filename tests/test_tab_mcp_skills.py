@@ -56,3 +56,68 @@ def test_mcp_metadata_labels_and_badges():
         assert "badge" in meta[c] and meta[c]["badge"], f"Falta badge en {c}"
         assert "owner" in meta[c] and meta[c]["owner"], f"Falta owner en {c}"
         assert "desc" in meta[c] and meta[c]["desc"], f"Falta desc en {c}"
+
+# ── Enjambre: render de transporte y auto-descubrimiento ─────────────────────
+
+def test_render_hermes_entry_http_no_escribe_command_vacio():
+    """Un servidor HTTP (serverUrl) debe salir como `url:`, nunca con `command:` nulo."""
+    lines = tms._render_hermes_entry("canva", {"serverUrl": "https://mcp.canva.com/mcp"})
+    assert lines == ["  canva:", "    url: https://mcp.canva.com/mcp", "    transport: http"]
+
+
+def test_render_hermes_entry_sin_transporte_devuelve_none():
+    assert tms._render_hermes_entry("roto", {"disabled": False}) is None
+    assert tms._render_hermes_entry("roto", {"command": "   "}) is None
+
+
+def test_render_hermes_entry_quita_sufijo_mcp_y_conserva_args_env():
+    lines = tms._render_hermes_entry(
+        "proxmox-mcp",
+        {"command": "/x/launch.sh", "args": ["a"], "env": {"K": "v"}},
+    )
+    assert lines[0] == "  proxmox:"
+    assert "    args:" in lines and "      - a" in lines
+    assert "    env:" in lines and "      K: v" in lines
+
+
+def test_merge_swarm_deduplica_alias_por_nombre_y_huella():
+    ssot = {"mcpServers": {
+        "crawl4ai": {"command": "/bin/crawl4ai-mcp"},
+        "notebooklm-mcp": {"command": "/bin/nlm"},
+    }}
+    discovered = {
+        "crawler": {"command": "/bin/crawl4ai-mcp"},        # mismo binario
+        "notebooklm": {"command": "/bin/nlm"},              # alias sin sufijo -mcp
+        "dataforseo": {"command": "/bin/launch-dataforseo.sh"},
+        "sin_transporte": {},
+    }
+    added = tms.merge_swarm_into_ssot(ssot, discovered)
+    assert added == ["dataforseo"]
+    assert "sin_transporte" not in ssot["mcpServers"]
+    assert ssot["mcpServers"]["dataforseo"]["disabled"] is False
+
+
+def test_merge_swarm_es_idempotente():
+    ssot = {"mcpServers": {}}
+    discovered = {"dataforseo": {"command": "/bin/x.sh"}}
+    assert tms.merge_swarm_into_ssot(ssot, discovered) == ["dataforseo"]
+    assert tms.merge_swarm_into_ssot(ssot, discovered) == []
+
+
+def test_read_launchers_registra_un_tenant_por_grupo_de_alias(tmp_path):
+    script = tmp_path / "launch-mcp-wordpress.sh"
+    script.write_text(
+        "case \"$CLIENT_LOWER\" in\n"
+        "    wattsaver)\n"
+        "        x=1\n"
+        "        ;;\n"
+        "    gabriela|gabrielayejo|gyejo)\n"
+        "        x=2\n"
+        "        ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    out = tms._read_launchers(str(tmp_path))
+    assert set(out) == {"novamira-wattsaver", "novamira-gabriela"}
+    assert out["novamira-gabriela"]["args"] == ["gabriela"]
+    assert out["novamira-gabriela"]["_aliases"] == ["gabrielayejo", "gyejo"]

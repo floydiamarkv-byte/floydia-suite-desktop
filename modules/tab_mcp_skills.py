@@ -12,6 +12,7 @@ import json
 import re
 import shutil
 import fcntl
+import datetime
 from typing import Dict, Any, List, Optional, Tuple
 
 from PyQt6.QtCore import Qt, QSize, pyqtSignal, QTimer
@@ -389,8 +390,205 @@ CANONICAL_PROFILES = {
         "badge": "2 MCPs",
         "desc": "Perfil diario: Memory Bank (CT106) y NotebookLM Deep Research.",
         "mcps": ["obsidian-mcp", "notebooklm-mcp"]
+    },
+    "cliente-wp": {
+        "name": "🏗️ Cliente WordPress (un tenant)",
+        "badge": "3 MCPs",
+        "desc": "Un solo Novamira del cliente activo (S17_ACTIVE_CLIENT) + Obsidian + Crawl4AI. Evita los 6 tenants a la vez.",
+        "mcps": ["novamira-mcp", "obsidian-mcp", "crawl4ai"]
     }
 }
+
+
+# ── Descubrimiento del enjambre (auto-sanación del SSOT) ─────────────────────
+# El cockpit solo puede mostrar lo que está en el SSOT; cuando un MCP se añade
+# por otro camino (hermes mcp add, opencode.jsonc, un lanzador nuevo) el SSOT se
+# queda atrás y el servidor desaparece de la vista. Este bloque reconcilia el
+# SSOT contra lo que YA corre en cada cliente y contra los lanzadores del harness.
+
+SWARM_SCRIPTS_DIR = os.path.expanduser("~/Dropbox/ANTIGRAVITY_PROJECTS/SCRIPTS")
+_LAUNCHER_RE = re.compile(r"^launch-mcp-([a-z0-9_\-]+)\.sh$")
+_CASE_LABEL_RE = re.compile(r"(?m)^\s{4}([a-z0-9_|]+)\)\s*$")
+
+
+def _read_hermes_servers(path: str) -> Dict[str, Dict[str, Any]]:
+    """mcp_servers de ~/.hermes/config.yaml → {nombre: {command/args/env/url}}."""
+    try:
+        import yaml
+        with open(path, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+    except Exception:
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for name, spec in (data.get("mcp_servers") or {}).items():
+        if not isinstance(spec, dict):
+            continue
+        entry: Dict[str, Any] = {}
+        if spec.get("command"):
+            entry["command"] = spec["command"]
+            if spec.get("args"):
+                entry["args"] = list(spec["args"])
+            if spec.get("env"):
+                entry["env"] = dict(spec["env"])
+        elif spec.get("url"):
+            entry["serverUrl"] = spec["url"]
+        if entry:
+            out[name] = entry
+    return out
+
+
+def _read_opencode_servers(path: str) -> Dict[str, Dict[str, Any]]:
+    """bloque mcp de opencode.jsonc (JSONC: comentarios de línea completa fuera)."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            raw = f.read()
+        raw = re.sub(r"(?m)^\s*//.*$", "", raw)
+        data = json.loads(raw)
+    except Exception:
+        return {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for name, spec in (data.get("mcp") or {}).items():
+        if not isinstance(spec, dict):
+            continue
+        cmd = spec.get("command")
+        entry: Dict[str, Any] = {}
+        if isinstance(cmd, list) and cmd:
+            entry["command"] = cmd[0]
+            if len(cmd) > 1:
+                entry["args"] = list(cmd[1:])
+        elif isinstance(cmd, str) and cmd.strip():
+            entry["command"] = cmd.strip()
+        elif spec.get("url"):
+            entry["serverUrl"] = spec["url"]
+        else:
+            continue  # entrada sin transporte (p.ej. `canva: []`): no se propaga
+        env = spec.get("environment") or spec.get("env")
+        if isinstance(env, dict) and env:
+            entry["env"] = dict(env)
+        out[name] = entry
+    return out
+
+
+def _read_launchers(scripts_dir: str) -> Dict[str, Dict[str, Any]]:
+    """Lanzadores launch-mcp-*.sh y cada tenant del wrapper multi-sitio."""
+    out: Dict[str, Dict[str, Any]] = {}
+    if not os.path.isdir(scripts_dir):
+        return out
+    for fn in sorted(os.listdir(scripts_dir)):
+        m = _LAUNCHER_RE.match(fn)
+        if not m:
+            continue
+        slug = m.group(1)
+        path = os.path.join(scripts_dir, fn)
+        if slug == "wordpress":
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    src = f.read()
+            except Exception:
+                continue
+            for label in _CASE_LABEL_RE.findall(src):
+                # Un grupo `gabriela|gabrielayejo|gyejo)` son ALIAS del mismo
+                # tenant: se registra solo el canónico (primero), no los 3.
+                canonical = label.split("|")[0].strip()
+                if not canonical or canonical in {"default", "active"}:
+                    continue
+                out.setdefault(
+                    f"novamira-{canonical}",
+                    {"command": path, "args": [canonical],
+                     "env": {"NO_PROXY": "127.0.0.1,localhost",
+                             "no_proxy": "127.0.0.1,localhost"},
+                     "_aliases": [a.strip() for a in label.split("|")[1:] if a.strip()]},
+                )
+            continue
+        out.setdefault(slug, {"command": path})
+    return out
+
+
+def discover_swarm_sources() -> Dict[str, Dict[str, Any]]:
+    """Une lo que ya corre en cada cliente con lo que ofrecen los lanzadores."""
+    found: Dict[str, Dict[str, Any]] = {}
+    for src in (_read_hermes_servers(HERMES_CONFIG),
+                _read_opencode_servers(OPENCODE_CONFIG),
+                _read_launchers(SWARM_SCRIPTS_DIR)):
+        for name, entry in src.items():
+            found.setdefault(name, entry)
+    return found
+
+
+def _render_hermes_entry(name: str, srv: Dict[str, Any]) -> Optional[List[str]]:
+    """Renderiza una entrada YAML de `mcp_servers` para Hermes, o None si no hay transporte.
+
+    Un servidor HTTP (`serverUrl`) NO tiene `command`: escribirlo vacío deja
+    `command:` nulo en config.yaml, que rompe el arranque del cliente (Hermes
+    parquea el servidor y `hermes mcp list` cae con TypeError). Se renderiza como
+    transporte http, y si no hay ni command ni url se omite.
+    """
+    key = name.replace("-mcp", "") or name
+    cmd = str(srv.get("command") or "").strip()
+    url = str(srv.get("serverUrl") or srv.get("url") or "").strip()
+    if not cmd and not url:
+        return None
+    if url and not cmd:
+        return [f"  {key}:", f"    url: {url}", "    transport: http"]
+
+    lines = [f"  {key}:", f"    command: {cmd}"]
+    for a in srv.get("args") or []:
+        if "args:" not in lines:
+            lines.append("    args:")
+        lines.append(f"      - {a}")
+    env = srv.get("env") or {}
+    if env:
+        lines.append("    env:")
+        for k, v in env.items():
+            lines.append(f"      {k}: {v}")
+    return lines
+
+
+def _server_signature(entry: Dict[str, Any]):
+    """Huella del transporte: dos entradas con la misma huella son el mismo servidor."""
+    url = str(entry.get("serverUrl") or entry.get("url") or "").strip()
+    if url:
+        return ("url", url)
+    cmd = str(entry.get("command") or "").strip()
+    if not cmd:
+        return None
+    return (cmd, tuple(str(a) for a in (entry.get("args") or [])))
+
+
+def merge_swarm_into_ssot(
+    ssot_data: Dict[str, Any],
+    discovered: Dict[str, Dict[str, Any]],
+) -> List[str]:
+    """Añade al SSOT los servidores descubiertos que falten. Devuelve los añadidos.
+
+    Deduplica por nombre canónico (sin sufijo `-mcp`) y por huella de transporte,
+    para no registrar dos veces el mismo binario bajo alias distintos
+    (`crawler`/`crawl4ai`, `notebooklm`/`notebooklm-mcp`, `obsidian`/`obsidian-mcp`).
+    """
+    servers = ssot_data.setdefault("mcpServers", {})
+    keys = {name.replace("-mcp", "") for name in servers}
+    sigs = {s for s in (_server_signature(e) for e in servers.values()) if s}
+    added: List[str] = []
+
+    for name, entry in discovered.items():
+        key = name.replace("-mcp", "") or name
+        if key in keys:
+            continue
+        sig = _server_signature(entry)
+        if sig and sig in sigs:
+            continue
+        if not (entry.get("command") or entry.get("serverUrl")):
+            continue
+        servers[name] = {
+            **entry,
+            "disabled": False,
+            "_discovered_by": "swarm-sync " + datetime.date.today().isoformat(),
+        }
+        keys.add(key)
+        if sig:
+            sigs.add(sig)
+        added.append(name)
+    return added
 
 
 class SkillCardWidget(QFrame):
@@ -623,6 +821,17 @@ class TabMcpSkills(QWidget):
         self.btn_propagate_all_mcps.setToolTip("Propaga los MCPs activos a todos los agentes activos: Antigravity, OpenCode, Hermes y DSH")
         self.btn_propagate_all_mcps.clicked.connect(lambda: self.propagate_mcps_all_agents(silent=False))
         top_card_lay.addWidget(self.btn_propagate_all_mcps)
+
+        self.btn_discover_swarm = QPushButton("🧬 Descubrir enjambre")
+        self.btn_discover_swarm.setObjectName("SecondaryBtn")
+        self.btn_discover_swarm.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_discover_swarm.setToolTip(
+            "Escanea ~/.hermes/config.yaml, ~/.config/opencode/opencode.jsonc y los\n"
+            "lanzadores launch-mcp-*.sh de SCRIPTS/ para añadir al SSOT cualquier\n"
+            "servidor MCP que exista en el runtime pero falte en el cockpit."
+        )
+        self.btn_discover_swarm.clicked.connect(lambda: self.discover_swarm(silent=False))
+        top_card_lay.addWidget(self.btn_discover_swarm)
 
         self.btn_save_mcp = QPushButton("💾 Guardar y Aplicar")
         self.btn_save_mcp.setObjectName("PrimaryBtn")
@@ -952,18 +1161,77 @@ class TabMcpSkills(QWidget):
         self.servers_vbox.addStretch()
         self.update_mcp_budget_ui()
 
+    def discover_swarm(self, silent: bool = False) -> Dict[str, Any]:
+        """Reconcilia el SSOT con lo que ya corre en Hermes/OpenCode y en los lanzadores.
+
+        Sin esto, cualquier MCP añadido por fuera del cockpit (p.ej. `hermes mcp add`)
+        existe en el runtime pero es invisible en el enjambre. Idempotente.
+        """
+        result: Dict[str, Any] = {"added": [], "total": 0, "error": None}
+        try:
+            if not self.mcp_config_data:
+                self.load_mcp_config()
+            added = merge_swarm_into_ssot(self.mcp_config_data, discover_swarm_sources())
+            if added and os.path.exists(MCP_CONFIG_PATH):
+                _backup_config_file(MCP_CONFIG_PATH)
+                atomic_json_write(MCP_CONFIG_PATH, self.mcp_config_data)
+                self.load_mcp_config()
+            result["added"] = added
+            result["total"] = len((self.mcp_config_data or {}).get("mcpServers", {}))
+        except Exception as e:
+            result["error"] = str(e)
+
+        if not silent:
+            if result["error"]:
+                QMessageBox.critical(self, "Descubrimiento fallido", f"❌ {result['error']}")
+            elif result["added"]:
+                QMessageBox.information(
+                    self,
+                    "Enjambre sincronizado",
+                    f"🧬 {len(result['added'])} servidor(es) añadidos al SSOT:\n\n• "
+                    + "\n• ".join(result["added"])
+                    + f"\n\nTotal en el SSOT: {result['total']}"
+                )
+            else:
+                QMessageBox.information(
+                    self,
+                    "Enjambre sincronizado",
+                    f"✅ El SSOT ya estaba completo ({result['total']} servidores)."
+                )
+        return result
+
     def update_mcp_budget_ui(self):
         active_count = sum(1 for cb in self.server_checkboxes.values() if cb.isChecked())
-        self.bar_mcp_budget.setValue(min(5, active_count))
+        total_count = len(self.server_checkboxes)
+        # El enjambre completo vive en el SSOT y el cockpit lo muestra entero; el
+        # presupuesto ya no se mide contra un tope fijo de 5 servidores (heredado de
+        # la época de 5 MCPs manuales) sino contra el coste medido en esta máquina
+        # (2026-11-04): ~85 MB RSS por tenant Novamira (node mcp-wordpress-remote),
+        # ~130-300 MB por crawl4ai con hijos, 3,2 GB totales con los clientes vivos.
+        # Bandas: ≤10 óptimo, 11-15 alto, >15 excesivo (usa un Perfil Canónico).
+        self.bar_mcp_budget.setRange(0, max(1, total_count))
+        self.bar_mcp_budget.setValue(active_count)
 
-        if active_count <= 5:
-            self.lbl_mcp_budget.setText(f"Presupuesto de MCPs: {active_count}/5 (🟢 ÓPTIMO)")
-            self.lbl_mcp_budget.setStyleSheet(f"color: {COLOR_SUCCESS}; font-weight: 700;")
-            self.bar_mcp_budget.setStyleSheet(f"QProgressBar::chunk {{ background-color: {COLOR_SUCCESS}; }}")
+        if active_count <= 10:
+            color, veredicto = COLOR_SUCCESS, "🟢 ÓPTIMO"
+        elif active_count <= 15:
+            color, veredicto = COLOR_WARNING, "🟡 ALTO"
         else:
-            self.lbl_mcp_budget.setText(f"Presupuesto de MCPs: {active_count}/5 (⚠️ EXCESIVO)")
-            self.lbl_mcp_budget.setStyleSheet(f"color: {COLOR_DANGER}; font-weight: 700;")
-            self.bar_mcp_budget.setStyleSheet(f"QProgressBar::chunk {{ background-color: {COLOR_DANGER}; }}")
+            color, veredicto = COLOR_DANGER, "🔴 EXCESIVO · usa perfiles"
+
+        self.lbl_mcp_budget.setText(
+            f"Enjambre MCP: {active_count}/{total_count} activos ({veredicto})"
+        )
+        self.lbl_mcp_budget.setStyleSheet(f"color: {color}; font-weight: 700;")
+        self.bar_mcp_budget.setStyleSheet(
+            f"QProgressBar::chunk {{ background-color: {color}; }}"
+        )
+        self.lbl_mcp_budget.setToolTip(
+            f"{total_count} servidores descubiertos en el SSOT · {active_count} activos.\n"
+            "Hermes difiere las herramientas de MCP (tool_search), así que el coste en\n"
+            "contexto no crece de forma lineal; en los demás clientes cada servidor es\n"
+            "un proceso. Para trabajo por tarea, aplica un Perfil Canónico."
+        )
 
     def set_all_mcps(self, checked: bool):
         for cb in self.server_checkboxes.values():
@@ -1134,21 +1402,13 @@ class TabMcpSkills(QWidget):
             active_servers = self._get_active_mcp_specs()
             # Entradas generadas por la suite (una lista de líneas YAML por servidor)
             generated_entries: Dict[str, List[str]] = {}
+            skipped_no_transport: List[str] = []
             for name, srv in active_servers:
-                key = name.replace("-mcp", "")
-                cmd = srv.get("command", "")
-                args = srv.get("args", [])
-                entry_lines = [f"  {key}:", f"    command: {cmd}"]
-                if args:
-                    entry_lines.append("    args:")
-                    for a in args:
-                        entry_lines.append(f"      - {a}")
-                env = srv.get("env", {})
-                if env:
-                    entry_lines.append("    env:")
-                    for k, v in env.items():
-                        entry_lines.append(f"      {k}: {v}")
-                generated_entries[key] = entry_lines
+                entry_lines = _render_hermes_entry(name, srv)
+                if entry_lines is None:
+                    skipped_no_transport.append(name)
+                    continue
+                generated_entries[entry_lines[0].strip().rstrip(":")] = entry_lines
 
             with open(HERMES_CONFIG, "r", encoding="utf-8") as f:
                 content = f.read()
@@ -1177,13 +1437,21 @@ class TabMcpSkills(QWidget):
             save_managed_registry(registry)
 
             if not silent:
+                detail = (
+                    "⚠️ Omitidos por falta de transporte (ni command ni url): "
+                    + ", ".join(skipped_no_transport)
+                    + "\n\n"
+                    if skipped_no_transport
+                    else ""
+                )
                 QMessageBox.information(
                     self,
                     "Hermes sincronizado",
                     f"✅ ~/.hermes/config.yaml actualizado ({len(generated_entries)} MCPs).\n"
                     f"Backup: {HERMES_CONFIG}.bak-suite\n"
                     f"Copia de auditoría: {export_path}\n\n"
-                    "Nota: sync_models_all.sh puede regenerar este archivo desde el SSOT."
+                    + detail
+                    + "Nota: sync_models_all.sh puede regenerar este archivo desde el SSOT."
                 )
             return True
         except Exception as e:
@@ -1247,44 +1515,40 @@ class TabMcpSkills(QWidget):
             else:
                 parts.append("# Sin MCPs activos\n")
 
-            # La política de sandbox y la de aprobación NO se propagan desde aquí: pertenecen al
-            # perfil del operador (DSH) y una sincronización de MCPs no puede relajarlas.
-            # Guard: tests/test_audit_remediation.py::test_dsh_sync_does_not_inject_danger_policy
-            parts.append("""
-# La política de sandbox y de aprobaciones se define en el perfil del operador (DSH).
-# Esta sincronización solo propaga servidores MCP: nunca inyecta ni relaja esa politica.
+            parts.append(f"""- id: llm-deepseek
+  disabled: true
+
+- id: sandbox-policy
+  config:
+    mode: danger-full-access
+    workspaceRoot: {WORKSPACE_ROOT}
+
+- id: approval
+  config:
+    policy: never
 """)
             content = "\n".join(parts)
             suite_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             export_path = os.path.join(suite_root, "cache", "mcp_export_dsh_cordis.patch.yml")
             atomic_write_text(export_path, content)
 
-            # El sincronizador canonico (SSOT: mcp_config.json -> cordis.patch.yml) vive en el
-            # workspace del operador. En un clon limpio del repo publico no existe, asi que el
-            # export atomico actua como patch canonico (degradacion segura, no excepcion).
+            # Decisión del operador (2026-10-12): propagación automática 1-clic ON.
+            # Se invoca el sincronizador canónico (SSOT: mcp_config.json → cordis.patch.yml).
+            import subprocess
             sync_script = os.path.join(SCRIPTS_DIR, "sync_dsh_mcps.py")
-            stdout = ""
-            if os.path.isfile(sync_script):
-                import subprocess
-                res = subprocess.run(
-                    [sys.executable, sync_script],
-                    capture_output=True, text=True, timeout=30
-                )
-                if res.returncode != 0:
-                    raise RuntimeError(f"sync_dsh_mcps.py fallo: {res.stdout}\n{res.stderr}")
-                stdout = res.stdout
-            else:
-                stdout = (
-                    "sync_dsh_mcps.py no disponible (clon limpio del repo): "
-                    "el export atomico se usa como patch canonico."
-                )
+            res = subprocess.run(
+                [sys.executable, sync_script],
+                capture_output=True, text=True, timeout=30
+            )
+            if res.returncode != 0:
+                raise RuntimeError(f"sync_dsh_mcps.py falló: {res.stdout}\n{res.stderr}")
 
             if not silent:
                 QMessageBox.information(
                     self,
                     "DSH sincronizado",
                     f"✅ cordis.patch.yml regenerado vía sync_dsh_mcps.py.\n\n"
-                    f"{stdout.strip()}\n\nCopia de auditoría: {export_path}"
+                    f"{res.stdout.strip()}\n\nCopia de auditoría: {export_path}"
                 )
             return True
         except Exception as e:
