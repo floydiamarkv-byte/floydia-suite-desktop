@@ -125,7 +125,18 @@ PROTECTED_CRITICAL_FILES = [
     "Login Data",
     "Login Data For Account",
     "Bookmarks",
-    "Web Data"  # Contiene perfiles de autocompletado y cuentas
+    "Web Data",  # Contiene perfiles de autocompletado y cuentas
+    "Cookies",
+    "Cookies-journal",
+    "Network/Cookies",
+    "Network/Cookies-journal",
+    "Sessions",
+    "Current Session",
+    "Current Tabs",
+    "Last Session",
+    "Last Tabs",
+    "Session Storage",
+    "Sync Data"
 ]
 
 def is_path_strictly_protected(path: str) -> bool:
@@ -170,6 +181,11 @@ def is_path_strictly_protected(path: str) -> bool:
         os.path.join(home_dir, ".secrets"),
         os.path.join(home_dir, ".gnupg"),
         os.path.join(home_dir, ".config", "opencode"),
+        os.path.join(home_dir, ".config", "Bitwarden"),
+        os.path.join(home_dir, ".config", "Antigravity"),
+        os.path.join(home_dir, ".config", "Antigravity IDE"),
+        os.path.join(home_dir, ".config", "gcloud"),
+        os.path.join(home_dir, ".gemini"),
         os.path.join(home_dir, ".hermes"),
         "/etc",
         "/usr",
@@ -408,7 +424,7 @@ class ActionRemoteTrash(BleachAction):
     """
     def __init__(self, description: str = "Papelera Remota en HP45"):
         super().__init__(description)
-        self.ip = os.environ.get("S25_HP45_IP", "192.168.1.200")
+        self.ip = os.environ.get("S25_HP45_IP", "192.168.1.205")
         self.user = os.environ.get("S25_HP45_USER", "tec")
 
     def execute(self, really_delete: bool, use_sudo: bool = False) -> Generator[Tuple[int, str, str], None, None]:
@@ -501,6 +517,37 @@ class ActionTruncate(BleachAction):
                 yield (0, self.path, f"ERROR: {exc}")
         else:
             yield (size, self.path, "PREVIEW")
+
+
+class ActionCommand(BleachAction):
+    """Acción que ejecuta un comando de mantenimiento o limpieza segura del sistema (BleachBit style)."""
+    def __init__(self, cmd: List[str], description: str, preview_cmd: Optional[List[str]] = None, require_sudo: bool = False):
+        super().__init__(description)
+        self.cmd = cmd
+        self.preview_cmd = preview_cmd
+        self.require_sudo = require_sudo
+
+    def execute(self, really_delete: bool, use_sudo: bool = False) -> Generator[Tuple[int, str, str], None, None]:
+        cmd_str = " ".join(self.cmd)
+        if not really_delete:
+            yield (0, f"CMD: {cmd_str}", "PREVIEW")
+            return
+
+        final_cmd = list(self.cmd)
+        if self.require_sudo or use_sudo:
+            if not final_cmd[0] == "sudo":
+                final_cmd = ["sudo", "-n"] + final_cmd
+
+        try:
+            res = subprocess.run(final_cmd, capture_output=True, text=True, timeout=30, check=False)
+            if res.returncode == 0:
+                out = res.stdout.strip().splitlines()[-1] if res.stdout.strip() else "OK"
+                yield (0, f"{cmd_str} ({out})", "EXECUTED")
+            else:
+                err = res.stderr.strip().splitlines()[-1] if res.stderr.strip() else f"rc={res.returncode}"
+                yield (0, f"{cmd_str} ({err})", "ERROR")
+        except Exception as exc:
+            yield (0, f"{cmd_str} ({exc})", "ERROR")
 
 
 class ScriptRunnerWorker(CancellableThread):
@@ -852,7 +899,7 @@ def build_system_cleaner_category() -> CleanerCategory:
     cat.add_option(CleanerOption(
         opt_id="system__hp45_trash",
         label="💻 Papelera Remota HP45 (~/.local/share/Trash)",
-        description="Vacía los archivos de la papelera en la laptop secundaria HP45 (192.168.1.200) vía SSH.",
+        description="Vacía los archivos de la papelera en la laptop secundaria HP45 (192.168.1.205) vía SSH.",
         actions=[
             ActionRemoteTrash("Papelera Remota HP45")
         ],
@@ -885,6 +932,71 @@ def build_system_cleaner_category() -> CleanerCategory:
             ActionDelete(os.path.expanduser("~/.cache/gstreamer-1.0"), "walk.all", "Gstreamer cache")
         ],
         default_checked=True
+    ))
+
+    # 6. Limpieza Profunda APT (BleachBit APT Cleaner)
+    cat.add_option(CleanerOption(
+        opt_id="system__apt_cache",
+        label="📦 Caché de Paquetes APT (BleachBit APT)",
+        description="Limpia paquetes .deb obsoletos y descargados en /var/cache/apt/archives/. Requiere Sudo.",
+        actions=[
+            ActionCommand(["apt-get", "clean"], "Limpieza de caché APT vía apt-get clean", require_sudo=True),
+            ActionDelete("/var/cache/apt/archives/*.deb", "glob", "Paquetes .deb descargados")
+        ],
+        default_checked=True,
+        is_warning=True,
+        warning_msg="Limpia los archivos .deb descargados. Requiere permisos Sudo."
+    ))
+
+    # 7. Compactación de Journals de Systemd
+    cat.add_option(CleanerOption(
+        opt_id="system__journal_vacuum",
+        label="📑 Compactación de Logs Systemd Journal",
+        description="Compacta y retiene solo los últimos 3 días del historial de systemd journalctl.",
+        actions=[
+            ActionCommand(["journalctl", "--vacuum-time=3d"], "Compactar logs de systemd a 3 días", require_sudo=True)
+        ],
+        default_checked=True,
+        is_warning=True,
+        warning_msg="Elimina registros de systemd anteriores a 3 días."
+    ))
+
+    # 8. Volcados de Fallos y Core Dumps
+    cat.add_option(CleanerOption(
+        opt_id="system__crash_reports",
+        label="💥 Informes de Fallos & Core Dumps del Sistema",
+        description="Elimina informes de error del kernel y volcados de memoria en /var/crash/ y systemd coredump.",
+        actions=[
+            ActionDelete("/var/crash/*", "glob", "Crash reports del sistema"),
+            ActionDelete("/var/lib/systemd/coredump/*", "glob", "Systemd core dumps")
+        ],
+        default_checked=True
+    ))
+
+    # 9. Logs Comprimidos y Rotados del Sistema
+    cat.add_option(CleanerOption(
+        opt_id="system__rotated_system_logs",
+        label="🗜️ Logs Rotados y Comprimidos (/var/log/*.gz)",
+        description="Elimina archivos de registro antiguos comprimidos y rotados en /var/log/.",
+        actions=[
+            ActionDelete("/var/log/*.gz", "glob", "Logs comprimidos .gz"),
+            ActionDelete("/var/log/*.1", "glob", "Logs rotados .1"),
+            ActionDelete("/var/log/*.old", "glob", "Logs antiguos .old")
+        ],
+        default_checked=True
+    ))
+
+    # 10. Cachés de Entornos de Desarrollo (Pip / NPM / Yarn)
+    cat.add_option(CleanerOption(
+        opt_id="system__dev_caches",
+        label="⚙️ Cachés de Desarrollo (Pip, NPM, Yarn)",
+        description="Elimina cachés de paquetes temporales de Python (pip), Node.js (npm cacache) y Yarn.",
+        actions=[
+            ActionDelete(os.path.expanduser("~/.cache/pip"), "walk.all", "Caché de Pip"),
+            ActionDelete(os.path.expanduser("~/.npm/_cacache"), "walk.all", "Caché de NPM"),
+            ActionDelete(os.path.expanduser("~/.cache/yarn"), "walk.all", "Caché de Yarn")
+        ],
+        default_checked=False
     ))
 
     return cat
