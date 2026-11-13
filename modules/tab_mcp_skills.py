@@ -1520,12 +1520,12 @@ class TabMcpSkills(QWidget):
 
 - id: sandbox-policy
   config:
-    mode: danger-full-access
+    mode: standard
     workspaceRoot: {WORKSPACE_ROOT}
 
 - id: approval
   config:
-    policy: never
+    policy: default
 """)
             content = "\n".join(parts)
             suite_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
