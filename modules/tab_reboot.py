@@ -4,10 +4,15 @@ FLOYDIA SUITE 2.0 — Pestaña 1: Control de Infraestructura & Reboot Hub
 Integración granular basada en SCRIPTS/restart_nodes_config.json y restart_workspace_engine.py
 """
 import os as _os
-import sys as _sys  # noqa: E402  (parser .env tolerante a comentarios)
-_ws = _os.environ.get("FLOYDIA_WORKSPACE") or _os.path.expanduser("~/Dropbox/ANTIGRAVITY_PROJECTS")
-_sys.path.insert(0, _os.path.join(_ws, "SCRIPTS"))
-from env_loader import env_line as _env_line  # noqa: E402
+import sys as _sys
+
+_MODULES_DIR = _os.path.dirname(_os.path.abspath(__file__))
+if _MODULES_DIR not in _sys.path:
+    _sys.path.insert(0, _MODULES_DIR)
+
+from _paths import resolve_env_line  # noqa: E402
+
+_env_line = resolve_env_line()
 
 import os
 import sys

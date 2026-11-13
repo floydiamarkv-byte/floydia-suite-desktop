@@ -396,6 +396,12 @@ CANONICAL_PROFILES = {
         "badge": "3 MCPs",
         "desc": "Un solo Novamira del cliente activo (S17_ACTIVE_CLIENT) + Obsidian + Crawl4AI. Evita los 6 tenants a la vez.",
         "mcps": ["novamira-mcp", "obsidian-mcp", "crawl4ai"]
+    },
+    "cliente-wattsaver": {
+        "name": "⚡ Cliente WattSaver (Dedicado)",
+        "badge": "4 MCPs",
+        "desc": "Instancia dedicada Novamira WattSaver (wattsaver.com) + Obsidian Memory Bank + GA4 + GSC.",
+        "mcps": ["novamira-wattsaver", "obsidian-mcp", "google-analytics", "google-search-console"]
     }
 }
 
@@ -406,7 +412,7 @@ CANONICAL_PROFILES = {
 # queda atrás y el servidor desaparece de la vista. Este bloque reconcilia el
 # SSOT contra lo que YA corre en cada cliente y contra los lanzadores del harness.
 
-SWARM_SCRIPTS_DIR = os.path.expanduser("~/Dropbox/ANTIGRAVITY_PROJECTS/SCRIPTS")
+SWARM_SCRIPTS_DIR = SCRIPTS_DIR
 _LAUNCHER_RE = re.compile(r"^launch-mcp-([a-z0-9_\-]+)\.sh$")
 _CASE_LABEL_RE = re.compile(r"(?m)^\s{4}([a-z0-9_|]+)\)\s*$")
 
@@ -1138,22 +1144,42 @@ class TabMcpSkills(QWidget):
             server_info = mcp_servers[name]
             is_disabled = server_info.get("disabled", False)
 
+            meta = DEFAULT_MCP_METADATA.get(name, {})
+            badge_text = meta.get("badge", "")
+            badge_color = meta.get("badge_color", COLOR_PRIMARY_CYAN)
+            meta_desc = meta.get("desc", "")
+
             cb_frame = QFrame()
             cb_frame.setStyleSheet(f"background-color: #0E1A29; border: 1px solid {COLOR_BORDER}; border-radius: 6px; padding: 6px;")
-            cb_lay = QHBoxLayout(cb_frame)
-            cb_lay.setContentsMargins(8, 4, 8, 4)
+            card_vlay = QVBoxLayout(cb_frame)
+            card_vlay.setContentsMargins(8, 6, 8, 6)
+            card_vlay.setSpacing(4)
 
+            cb_lay = QHBoxLayout()
             cb = QCheckBox(name)
             cb.setChecked(not is_disabled)
             cb.stateChanged.connect(self.update_mcp_budget_ui)
             cb.setFont(QFont("Inter", 11, QFont.Weight.Bold))
             cb_lay.addWidget(cb)
+
+            if badge_text:
+                badge = QLabel(badge_text)
+                badge.setStyleSheet(f"background-color: #1E3A5F; color: {badge_color}; font-size: 9px; font-weight: bold; border-radius: 3px; padding: 2px 6px; border: 1px solid {badge_color}33;")
+                cb_lay.addWidget(badge)
+
             cb_lay.addStretch()
 
             cmd_preview = server_info.get("command", "")
             lbl_cmd = QLabel(os.path.basename(cmd_preview))
-            lbl_cmd.setStyleSheet(f"color: {COLOR_TEXT_MUTED}; font-size: 10px;")
+            lbl_cmd.setStyleSheet(f"color: {COLOR_TEXT_MUTED}; font-size: 10px; font-family: monospace;")
             cb_lay.addWidget(lbl_cmd)
+            card_vlay.addLayout(cb_lay)
+
+            if meta_desc:
+                lbl_desc = QLabel(meta_desc)
+                lbl_desc.setStyleSheet(f"color: {COLOR_TEXT_MUTED}; font-size: 10px; padding-left: 24px;")
+                lbl_desc.setWordWrap(True)
+                card_vlay.addWidget(lbl_desc)
 
             self.server_checkboxes[name] = cb
             self.servers_vbox.addWidget(cb_frame)
