@@ -446,6 +446,33 @@ CURATED_FLEET = [
     {"id": "accounts/fireworks/models/qwen2p5-coder-32b-instruct", "name": "[C7] Fireworks Qwen 2.5 Coder 32B", "account_tag": "C7", "provider": "fireworks", "base_url": "https://api.fireworks.ai/inference/v1", "key": FIREWORKS_C7_KEY, "context": 128000, "badge": "128k • Fireworks", "category": "code"},
 ]
 
+# ── Overlay generado (2026-11-07): la Suite CONSUME, no posee ─────────────────
+# SCRIPTS/suite_overlay_gen.py escribe cache/models_overlay.json con los ids que ya no
+# existen y los contextos reales. Si el fichero falta o está corrupto, la flota literal
+# queda intacta: el panel nunca se queda vacío por un fallo del generador.
+try:
+    _ov_path = os.path.join(CACHE_DIR, "models_overlay.json")
+    if os.path.exists(_ov_path):
+        with open(_ov_path, encoding="utf-8") as _fh:
+            _ov = json.load(_fh)
+        _drop = set(_ov.get("drop") or [])
+        _ctx = _ov.get("context") or {}
+        _antes = len(CURATED_FLEET)
+        CURATED_FLEET = [m for m in CURATED_FLEET if m.get("id") not in _drop]
+        for _m in CURATED_FLEET:
+            if _m.get("id") in _ctx:
+                _m["context"] = int(_ctx[_m["id"]])
+        try:
+            _ov_age_d = (time.time() - os.path.getmtime(_ov_path)) / 86400.0
+        except OSError:
+            _ov_age_d = -1.0
+        OVERLAY_STATUS = {"applied": True, "removed": _antes - len(CURATED_FLEET),
+                          "context_fixed": len([m for m in CURATED_FLEET if m.get("id") in _ctx]),
+                          "generated_at": _ov.get("generated_at"), "age_days": round(_ov_age_d, 1),
+                          "stale": bool(_ov.get("ttl_days") and _ov_age_d > float(_ov["ttl_days"]))}
+except Exception as _e:  # noqa: BLE001
+    OVERLAY_STATUS = {"applied": False, "error": f"{type(_e).__name__}: {_e}"}
+
 
 def resolve_api_key_for_model(item: Dict[str, Any]) -> Optional[str]:
     """Resuelve dinámicamente la clave de API para un modelo según su proveedor, base_url y tag de cuenta."""
