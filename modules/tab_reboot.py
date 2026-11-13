@@ -4,15 +4,10 @@ FLOYDIA SUITE 2.0 — Pestaña 1: Control de Infraestructura & Reboot Hub
 Integración granular basada en SCRIPTS/restart_nodes_config.json y restart_workspace_engine.py
 """
 import os as _os
-import sys as _sys
-
-_MODULES_DIR = _os.path.dirname(_os.path.abspath(__file__))
-if _MODULES_DIR not in _sys.path:
-    _sys.path.insert(0, _MODULES_DIR)
-
-from _paths import resolve_env_line  # noqa: E402
-
-_env_line = resolve_env_line()
+import sys as _sys  # noqa: E402  (parser .env tolerante a comentarios)
+_ws = _os.environ.get("FLOYDIA_WORKSPACE") or _os.path.expanduser("~/Dropbox/ANTIGRAVITY_PROJECTS")
+_sys.path.insert(0, _os.path.join(_ws, "SCRIPTS"))
+from env_loader import env_line as _env_line  # noqa: E402
 
 import os
 import sys
@@ -854,14 +849,14 @@ class TabReboot(QWidget):
             box = QMessageBox(self)
             box.setWindowTitle("Confirmación de Secuencia de Reinicio — FloydIA Suite")
             
-            # Cargar icono de advertencia nítido desde assets.
-            # Guard: construir un QPixmap sin QApplication/QGuiApplication provoca
-            # qFatal -> SIGABRT (exit 134) y aborta la sesion de tests. En modo headless
-            # (sin instancia de QApplication) se usa el icono nativo del QMessageBox.
+            # Cargar icono de advertencia nítido desde assets
             icon_asset = Path(__file__).resolve().parent.parent / "assets" / "icon.png"
             if icon_asset.exists() and QApplication.instance() is not None:
-                pix = QPixmap(str(icon_asset)).scaled(48, 48, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-                box.setIconPixmap(pix)
+                pix = QPixmap(str(icon_asset))
+                if not pix.isNull():
+                    box.setIconPixmap(pix.scaled(48, 48, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+                else:
+                    box.setIcon(QMessageBox.Icon.Warning if not is_dry else QMessageBox.Icon.Information)
             else:
                 box.setIcon(QMessageBox.Icon.Warning if not is_dry else QMessageBox.Icon.Information)
 
