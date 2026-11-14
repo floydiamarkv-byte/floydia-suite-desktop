@@ -111,7 +111,7 @@ DEFAULT_NODES: List[Dict[str, Any]] = [
         "order": 2,
         "type": "ssh_linux",
         "ip_env_key": "S25_HP45_IP",
-        "default_ip": "192.168.1.204",
+        "default_ip": "192.168.1.205",
         "user_env_key": "S25_HP45_USER",
         "default_user": "tec",
         "pass_env_key": "S25_HP45_PASS",
