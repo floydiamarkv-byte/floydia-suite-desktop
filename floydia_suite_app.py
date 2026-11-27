@@ -45,6 +45,7 @@ TAB_SPECS = [
     ("modules.tab_mcp_skills", "TabMcpSkills"),
     ("modules.tab_radar", "TabRadar"),
     ("modules.tab_api_manager", "TabApiManager"),
+    ("modules.tab_harness_lever", "TabHarnessLever"),
     ("modules.tab_diagnostics", "TabDiagnostics"),
 ]
 
@@ -55,6 +56,7 @@ TAB_MODULE_KEYS = [
     "tab_mcp_skills",
     "tab_radar",
     "tab_api_manager",
+    "tab_harness_lever",
     "tab_diagnostics"
 ]
 
@@ -155,6 +157,7 @@ class FloydIASuiteApp(QMainWindow):
             ("nav_skills.svg", "MCP & Skills", "Studio de Habilidades"),
             ("nav_radar.svg", "AI Radar", "Observatorio de Modelos"),
             ("nav_api.svg", "API Manager", "Gestión de Endpoints"),
+            ("nav_harness.svg", "Palanca Harness", "Modos & Entorno Agéntico"),
             ("nav_diag.svg", "SRE Diag", "Diagnóstico de Red")
         ]
 
@@ -305,6 +308,7 @@ class FloydIASuiteApp(QMainWindow):
             "Gestor de MCPs & Skills Studio",
             "AI Radar & Observatorio de Modelos",
             "Gestor de APIs, Endpoints & Propagación",
+            "Palanca de Cambios del Harness — Modos & Entorno",
             "Diagnóstico de Red & SRE Logs"
         ]
         if index < len(titles):
@@ -602,7 +606,8 @@ def main():
         "3": 3, "mcp": 3, "skills": 3,
         "4": 4, "radar": 4, "ai": 4,
         "5": 5, "apis": 5, "api": 5, "keys": 5,
-        "6": 6, "diag": 6, "network": 6
+        "6": 6, "lever": 6, "harness": 6, "palanca": 6,
+        "7": 7, "diag": 7, "network": 7
     }
     # None = no se especificó --tab: se respeta la pestaña activa de la sesión guardada.
     init_tab = tab_map.get(args.tab.lower()) if args.tab else None
