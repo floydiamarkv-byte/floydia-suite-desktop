@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Arnés FloydIA v31 — Infografía</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{--bg:#020617;--panel:#0b1220;--line:#1e293b;--txt:#e2e8f0;--dim:#94a3b8;
+        --cyan:#22d3ee;--emerald:#34d399;--violet:#a78bfa;--amber:#fbbf24;--rose:#fb7185}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--txt);font-family:'JetBrains Mono',monospace;width:1600px;padding:38px 44px}
+  header{display:flex;align-items:center;gap:14px;border-bottom:1px solid var(--line);padding-bottom:16px;margin-bottom:22px}
+  .dot{width:10px;height:10px;border-radius:50%;background:var(--emerald);box-shadow:0 0 12px var(--emerald)}
+  h1{font-size:26px;letter-spacing:-.5px} h1 span{color:var(--cyan)}
+  .sub{color:#b6c2d4;font-size:12px;margin-top:3px}
+  .badges{margin-left:auto;display:flex;gap:8px}
+  .badge{font-size:11px;padding:5px 10px;border-radius:999px;border:1px solid var(--line);background:#0f172a;color:#c3cddd}
+  .badge.ok{border-color:rgba(52,211,153,.5);color:var(--emerald)}
+  .badge.warn{border-color:rgba(251,191,36,.5);color:var(--amber)}
+  h2{font-size:12px;letter-spacing:2px;text-transform:uppercase;color:#a9b4c4;margin:0 0 10px}
+  section{margin-bottom:20px}
+  .grid2{display:grid;grid-template-columns:1.05fr .95fr;gap:14px;align-items:start}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 18px}
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  th{text-align:left;color:#a9b4c4;font-weight:400;font-size:10px;letter-spacing:1px;text-transform:uppercase;padding:5px 7px;border-bottom:1px solid var(--line)}
+  td{padding:6px 7px;border-bottom:1px solid rgba(30,41,59,.5);vertical-align:top}
+  td.k{color:var(--cyan);font-weight:700} td.g{color:var(--emerald)} td.a{color:var(--amber)}
+  ul{list-style:none;font-size:12.5px;line-height:1.85}
+  ul li:before{content:"›";color:var(--cyan);margin-right:8px}
+  code{background:#0f172a;border:1px solid var(--line);border-radius:5px;padding:2px 6px;font-size:11.5px;color:#dbe7f5}
+  .cmd{font-size:11.5px;line-height:2.05;color:#c7d4e5}
+  .cmd b{color:var(--emerald)}
+  footer{border-top:1px solid var(--line);padding-top:12px;font-size:11px;color:#a9b4c4;display:flex;justify-content:space-between}
+</style>
+</head>
+<body>
+<header>
+  <div class="dot"></div>
+  <div><h1>ARNÉS <span>FLOYDIA</span> · v31</h1><div class="sub">La caja de cambios de la IA — guía visual</div></div>
+  <div class="badges">
+    <span class="badge ok">GO supervisado</span>
+    <span class="badge ok">SSOT único</span>
+    <span class="badge">7 modos</span>
+    <span class="badge">HP15 + HP45</span>
+  </div>
+</header>
+
+<section class="grid2">
+  <div class="card">
+    <h2>Las 7 marchas</h2>
+    <table>
+      <tr><th>#</th><th>Modo</th><th>Qué hace</th><th>Coste</th></tr>
+      <tr><td class="k">6</td><td><b>nim_first</b> ⭐</td><td>Gratis en NIM local; si falla, OpenCode</td><td class="g">Gratis primero</td></tr>
+      <tr><td class="k">7</td><td>opencode_only</td><td>Solo cuota de OpenCode</td><td class="a">Cuota</td></tr>
+      <tr><td class="k">2</td><td>opencode_resilient</td><td>Cuota con red de seguridad gratis</td><td class="a">Cuota + gratis</td></tr>
+      <tr><td class="k">1</td><td>zero_cost_free</td><td>Todo gratuito</td><td class="g">$0.00</td></tr>
+      <tr><td class="k">3</td><td>swarm_pure_free</td><td>Ayudantes gratis en paralelo</td><td class="g">$0.00</td></tr>
+      <tr><td class="k">4</td><td>frontier_on_demand</td><td>Modelos potentes con tu llave R3</td><td class="a">Pago autorizado</td></tr>
+      <tr><td class="k">5</td><td>floydia_director</td><td>DeepSeek dirige y reparte</td><td class="a">Cuota + gratis</td></tr>
+    </table>
+  </div>
+  <div class="card">
+    <h2>Qué cambió en v31</h2>
+    <ul>
+      <li><b>Un solo mando</b>: los demás programas solo leen</li>
+      <li>El script de modos <b>ya no borra</b> la configuración</li>
+      <li><b>Palanca visual</b> en la Suite (pestaña 6)</li>
+      <li><b>Huella SHA-256</b> de 4 archivos clave</li>
+      <li><b>Reserva atómica</b> de dinero + caducidad 10 min</li>
+      <li>HP45 <b>propagado y verificado</b></li>
+    </ul>
+  </div>
+</section>
+
+<section class="grid2">
+  <div class="card">
+    <h2>Dinero y candados</h2>
+    <ul>
+      <li>Una bolsa: <b>60 USD/mes</b> (12 por 5 h · 30 por semana)</li>
+      <li>30 % caro / 70 % normal en cada ventana</li>
+      <li>Pago por uso <b>apagado</b>; sin saltos silenciosos</li>
+      <li>Modos de pago: <b>llave temporal R3</b> de un uso</li>
+      <li>Nada se cierra sin <b>evidencia</b></li>
+    </ul>
+  </div>
+  <div class="card">
+    <h2>Comandos</h2>
+    <div class="cmd">
+      Ver marcha: <code>harness_mode.py status</code><br>
+      Cambiar: <code>harness_mode.sh 7</code><br>
+      Pago: <code>HARNESS_MODE_TOKEN=… harness_mode.py use frontier_on_demand</code><br>
+      Comprobar: <code>ssot_check.py</code> · <code>harness_doctor.py</code><br>
+      Huella: <code>projection_manifest.py --check</code>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <span>Certificado: auditoría 16/16 · doctor PASS · presupuesto 3 · dispatch 69 · SSOT 14 · contrato 7</span>
+  <span>Neon High · DeepSeek · MiniMax → GO</span>
+</footer>
+</body></html>
