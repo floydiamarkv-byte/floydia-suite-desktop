@@ -139,6 +139,30 @@ PROTECTED_CRITICAL_FILES = [
     "Sync Data"
 ]
 
+
+def _scope_root(pattern: str) -> str:
+    """Raiz real de un patron de limpieza (sin comodines), para contener el borrado."""
+    base = os.path.expanduser(os.path.expandvars(pattern or ""))
+    for ch in "*?[":
+        idx = base.find(ch)
+        if idx >= 0:
+            base = base[:idx]
+    base = base.rstrip(os.sep) or os.sep
+    if os.path.isdir(base):
+        return os.path.realpath(base)
+    return os.path.dirname(os.path.realpath(base)) or os.sep
+
+
+def path_within_scope(target: str, pattern: str) -> bool:
+    """True si el destino real cae dentro de la raiz declarada por la categoria."""
+    try:
+        root = _scope_root(pattern)
+        real = os.path.realpath(target)
+    except OSError:
+        return False
+    return real == root or real.startswith(root + os.sep)
+
+
 def is_path_strictly_protected(path: str) -> bool:
     """
     Evalúa si una ruta está protegida contra cualquier operación de borrado.
@@ -220,6 +244,10 @@ def profile_has_protected_extension(profile_path: str) -> bool:
 
 
 # ── 3. ARQUITECTURA DE ACCIONES BLEACHBIT (ACTION ENGINE) ─────────────────────
+def _run_sudo(cmd: List[str], timeout: float = 10.0) -> subprocess.CompletedProcess:
+    """subprocess.run con timeout duro: un sudo/NFS colgado no puede congelar el worker."""
+    return subprocess.run(cmd, capture_output=True, check=False, timeout=timeout)
+
 class BleachAction:
     """Clase base para acciones de limpieza de BleachBit."""
     def __init__(self, description: str):
@@ -263,9 +291,12 @@ class ActionDelete(BleachAction):
     def execute(self, really_delete: bool, use_sudo: bool = False) -> Generator[Tuple[int, str, str], None, None]:
         paths = self._resolve_paths()
         for p in paths:
-            # 🛡️ COMPROBACIÓN DE ALLOWLIST INMUTABLE
+            # 🛡️ COMPROBACIÓN DE ALLOWLIST INMUTABLE + CONTENCIÓN DE RUTA
             if is_path_strictly_protected(p):
                 yield (0, p, "PROTECTED")
+                continue
+            if not path_within_scope(p, self.path):
+                yield (0, p, "OUT_OF_SCOPE")
                 continue
 
             try:
@@ -286,7 +317,7 @@ class ActionDelete(BleachAction):
                             yield (size, p, "DELETED")
                         except PermissionError:
                             if use_sudo:
-                                res = subprocess.run(["sudo", "-n", "rm", "-f", p], capture_output=True, check=False)
+                                res = _run_sudo(["sudo", "-n", "rm", "-f", p])
                                 if res.returncode == 0:
                                     yield (size, p, "DELETED (sudo)")
                                 else:
@@ -300,7 +331,7 @@ class ActionDelete(BleachAction):
                             yield (0, p, "DELETED_DIR")
                         except OSError:
                             if use_sudo:
-                                res = subprocess.run(["sudo", "-n", "rmdir", p], capture_output=True, check=False)
+                                res = _run_sudo(["sudo", "-n", "rmdir", p])
                                 if res.returncode == 0:
                                     yield (0, p, "DELETED_DIR (sudo)")
                 else:
@@ -314,10 +345,10 @@ class ActionDelete(BleachAction):
                         yield (0, p, "PROTECTED")
                         continue
                     if os.path.isdir(real_p) and not os.path.islink(p):
-                        res = subprocess.run(["sudo", "-n", "rmdir", p], capture_output=True, check=False)
+                        res = _run_sudo(["sudo", "-n", "rmdir", p])
                         tag = "DELETED_DIR (sudo)"
                     else:
-                        res = subprocess.run(["sudo", "-n", "rm", "-f", p], capture_output=True, check=False)
+                        res = _run_sudo(["sudo", "-n", "rm", "-f", p])
                         tag = "DELETED (sudo)"
                     if res.returncode == 0:
                         yield (size, p, tag)

@@ -39,6 +39,8 @@ def _connect():
     os.makedirs(os.path.dirname(TELEMETRY_DB) or ".", exist_ok=True)
     conn = sqlite3.connect(TELEMETRY_DB, timeout=10.0)
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA busy_timeout=5000")
     try:
         yield conn
         conn.commit()

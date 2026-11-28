@@ -35,4 +35,6 @@ regexes = [
   # Formato sk- con longitud NO válida (una clave real OpenAI/Antropic mide 51+ chars,
   # es sk- + 48 alfanuméricos; con {20,30} y \b final nunca matchea una real de 48).
   '''\bsk-[A-Za-z0-9]{20,30}\b''',
+  # Fixture exacto del test de sanitizacion (cadena ficticia, no es clave real).
+  '''\bsk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456\b''',
 ]

@@ -32,6 +32,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("floydia.state_store")
 
+
+class StaleStateError(RuntimeError):
+    """Conflicto de concurrencia optimista (CAS) al persistir el registro de estado."""
+
 # Tiempo máximo de espera por el lock antes de degradar (evita congelar el QEventLoop).
 FLOCK_TIMEOUT_S = 3.0
 # Antigüedad máxima de archivos en cuarentena antes de purgarlos.
@@ -177,14 +181,61 @@ MANAGED_RESOURCES_FILE = os.environ.get(
 
 def load_managed_registry() -> Dict[str, Any]:
     """Carga el registro de recursos gestionados (tolerante a fallos)."""
-    return atomic_read_json(MANAGED_RESOURCES_FILE, default={"version": 1, "resources": {}})
+    return atomic_read_json(
+        MANAGED_RESOURCES_FILE,
+        default={"version": 1, "_rev": 0, "resources": {}},
+    )
 
 
-def save_managed_registry(registry: Dict[str, Any]) -> None:
-    """Persiste el registro de recursos gestionados atómicamente (solo tras éxito del target)."""
-    registry["version"] = max(1, int(registry.get("version", 1)))
-    registry["updated_at"] = utc_now_iso()
-    atomic_write_json(MANAGED_RESOURCES_FILE, registry)
+def save_managed_registry(
+    registry: Dict[str, Any],
+    expected_rev: Optional[int] = None,
+) -> None:
+    """Persiste el registro con control de concurrencia optimista (CAS por `_rev`).
+
+    - `_rev` se incrementa en cada escritura.
+    - Si `expected_rev` no coincide con el disco, o la copia en memoria quedo obsoleta,
+      lanza StaleStateError en lugar de sobrescribir cambios ajenos (lost update).
+    """
+    lock_path = f"{MANAGED_RESOURCES_FILE}.cas.lock"
+    os.makedirs(os.path.dirname(os.path.abspath(MANAGED_RESOURCES_FILE)) or ".", exist_ok=True)
+    new_rev = None
+    payload = None
+    with open(lock_path, "a", encoding="utf-8") as lock_file:
+        if not _flock_with_timeout(lock_file.fileno(), fcntl.LOCK_EX):
+            raise TimeoutError(
+                f"Lock CAS ocupado tras {FLOCK_TIMEOUT_S:.1f}s en {lock_path}; escritura abortada."
+            )
+        try:
+            disk = atomic_read_json(
+                MANAGED_RESOURCES_FILE,
+                default={"version": 1, "_rev": 0, "resources": {}},
+            )
+            disk_rev = int(disk.get("_rev", 0) or 0)
+            mem_rev = int(registry.get("_rev", 0) or 0)
+            if expected_rev is not None and int(expected_rev) != disk_rev:
+                raise StaleStateError(
+                    f"Registro desactualizado: se esperaba _rev={int(expected_rev)} y el disco tiene _rev={disk_rev}"
+                )
+            if "_rev" in registry and mem_rev != disk_rev:
+                raise StaleStateError(
+                    f"Registro desactualizado: memoria _rev={mem_rev}, disco _rev={disk_rev}"
+                )
+            new_rev = disk_rev + 1
+            # Copia: no se muta el registro en memoria hasta confirmar la escritura.
+            payload = dict(registry)
+            payload["version"] = max(1, int(registry.get("version", 1)))
+            payload["_rev"] = new_rev
+            payload["updated_at"] = utc_now_iso()
+            atomic_write_json(MANAGED_RESOURCES_FILE, payload)
+        finally:
+            try:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+
+    if payload is not None and new_rev is not None:
+        registry.update(payload)
 
 
 def merge_managed_section(

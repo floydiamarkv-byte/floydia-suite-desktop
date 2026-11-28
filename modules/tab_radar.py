@@ -3869,16 +3869,31 @@ fallback_model:
                 QMessageBox.critical(self, "Error", f"No se pudo sincronizar Hermes: {e}")
 
     def cleanup(self):
-        """Detiene y espera workers de forma determinista y cooperativa sin terminate()."""
-        for worker in (self.probe_worker, self.advisor_worker, self.discovery_worker, self.parity_worker):
-            stop_worker(worker, timeout_ms=1800)
-        self.probe_worker = None
-        self.advisor_worker = None
-        self.discovery_worker = None
-        self.sync_worker = None
-        self.parity_worker = None
+        """Detiene workers sin terminate(). Si uno sigue vivo, conserva su referencia.
+
+        FSU-002: anular una referencia a un QThread que sigue bloqueado en I/O destruye
+        el wrapper Python con el hilo C++ vivo (QThread: Destroyed while thread is still
+        running). Los workers que no terminan se retienen en _zombie_workers.
+        """
+        self._zombie_workers = [
+            w for w in getattr(self, "_zombie_workers", []) if is_worker_running(w)
+        ]
+        for attr in ("probe_worker", "advisor_worker", "discovery_worker", "parity_worker", "sync_worker"):
+            worker = getattr(self, attr, None)
+            if worker is not None:
+                # Evita use-after-free: un zombie no debe emitir a widgets destruidos.
+                try:
+                    worker.disconnect()
+                except (TypeError, RuntimeError, AttributeError):
+                    pass
+            stopped = stop_worker(worker, timeout_ms=1800)
+            if worker is not None and not stopped:
+                self._zombie_workers.append(worker)
+                continue
+            setattr(self, attr, None)
 
     def wait_for_shutdown(self, timeout_ms: int = 2000) -> bool:
-        """Contrato FSU-002: cleanup() ya esperó por cada worker de forma determinista."""
-        return True
+        """Contrato FSU-002: verifica de verdad que los workers retenidos terminaron."""
+        zombies = getattr(self, "_zombie_workers", [])
+        return not any(is_worker_running(w) for w in zombies)
 

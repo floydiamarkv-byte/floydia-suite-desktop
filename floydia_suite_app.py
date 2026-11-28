@@ -47,6 +47,7 @@ TAB_SPECS = [
     ("modules.tab_api_manager", "TabApiManager"),
     ("modules.tab_harness_lever", "TabHarnessLever"),
     ("modules.tab_diagnostics", "TabDiagnostics"),
+    ("modules.miniapps.tab_miniapps", "TabMiniApps"),
 ]
 
 TAB_MODULE_KEYS = [
@@ -57,7 +58,8 @@ TAB_MODULE_KEYS = [
     "tab_radar",
     "tab_api_manager",
     "tab_harness_lever",
-    "tab_diagnostics"
+    "tab_diagnostics",
+    "tab_miniapps"
 ]
 
 
@@ -158,7 +160,8 @@ class FloydIASuiteApp(QMainWindow):
             ("nav_radar.svg", "AI Radar", "Observatorio de Modelos"),
             ("nav_api.svg", "API Manager", "Gestión de Endpoints"),
             ("nav_harness.svg", "Palanca Harness", "Modos & Entorno Agéntico"),
-            ("nav_diag.svg", "SRE Diag", "Diagnóstico de Red")
+            ("nav_diag.svg", "SRE Diag", "Diagnóstico de Red"),
+            ("nav_miniapps.svg", "Mini-Apps", "Discos, duplicados y energía")
         ]
 
         nav_dir = os.path.join(SUITE_DIR, "assets", "nav")
@@ -309,7 +312,8 @@ class FloydIASuiteApp(QMainWindow):
             "AI Radar & Observatorio de Modelos",
             "Gestor de APIs, Endpoints & Propagación",
             "Palanca de Cambios del Harness — Modos & Entorno",
-            "Diagnóstico de Red & SRE Logs"
+            "Diagnóstico de Red & SRE Logs",
+            "Mini-Apps: Montador de Discos, Duplicados & Energía"
         ]
         if index < len(titles):
             self.lbl_current_title.setText(titles[index])
@@ -422,6 +426,8 @@ class FloydIASuiteApp(QMainWindow):
         """Aplica estados persistidos a las pestañas a medida que son instanciadas (B-01 GLM)."""
         for idx, key in enumerate(TAB_MODULE_KEYS):
             mod_data = self._pending_module_states.get(key)
+            if idx >= len(self.tab_instances):
+                continue
             tab_obj = self.tab_instances[idx]
             if not mod_data or tab_obj is None or isinstance(tab_obj, type):
                 continue
@@ -607,7 +613,8 @@ def main():
         "4": 4, "radar": 4, "ai": 4,
         "5": 5, "apis": 5, "api": 5, "keys": 5,
         "6": 6, "lever": 6, "harness": 6, "palanca": 6,
-        "7": 7, "diag": 7, "network": 7
+        "7": 7, "diag": 7, "network": 7,
+        "8": 8, "miniapps": 8, "mini-apps": 8, "tools": 8, "apps": 8
     }
     # None = no se especificó --tab: se respeta la pestaña activa de la sesión guardada.
     init_tab = tab_map.get(args.tab.lower()) if args.tab else None

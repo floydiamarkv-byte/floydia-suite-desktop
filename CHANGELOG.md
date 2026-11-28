@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-11-27
+
+### Fixed (audit 2026-11-27)
+
+- Harness lever no longer reports a permanent `DRIFT`: `agent_gear set --apply`
+  now persists `agent_gears.agents.<agent>.active` in the SSOT through the
+  transactional writer (`fcntl.flock`, timestamped backup, `os.replace`,
+  post-write verification).
+- The OpenCode gear now also projects the primary agent (`agent.build.model`) in
+  both the global and the project config, so the desktop default matches the
+  lever instead of staying on OpenCode Go.
+- `PropagateAllWorker` backups use microsecond timestamps and keep the last 5,
+  instead of overwriting `path.bak` on every propagation.
+- Privileged deletions (`sudo -n rm/rmdir`) and ICMP probes have hard timeouts;
+  `TimeoutExpired` is reported per item and the batch continues.
+- Root `harness_mode.json` is a mirror again: divergence is surfaced as
+  `mirror.ok=false` plus a `[AVISO]` line, never silent.
+- `apply_agent` is transactional across the whole batch: a mid-write failure
+  restores every previously written file (or removes a newly created one) and
+  reports rollback errors in the `GearError`.
+
+### Added (audit 2026-11-27)
+
+- `path_within_scope()` containment for every cleaner deletion; symlinks that
+  escape the category root are skipped (`OUT_OF_SCOPE`).
+- `_StatusWorker` runs `agent_gear status --json` off the Qt thread with a
+  reentry guard, so the lever never blocks the UI.
+- Audit regression suite: `tests/test_audit_round1.py` (lever contract, backup
+  retention, ping/sudo timeouts, worker, mirror divergence) and
+  `SCRIPTS/tests/test_agent_gear.py` (SSOT persistence, rollback, concurrency).
+
 ### Fixed
 - MCP → DSH sync no longer injects `sandbox-policy` (`mode: danger-full-access`)
   nor `approval` (`policy: never`) into the generated `cordis.patch.yml`.
@@ -54,5 +85,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   skills preset.
 - 51-test pytest suite with a CI matrix on Python 3.10–3.12.
 
-[Unreleased]: https://github.com/floydiamarkv-byte/floydia-suite-desktop/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/floydiamarkv-byte/floydia-suite-desktop/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/floydiamarkv-byte/floydia-suite-desktop/releases/tag/v0.1.1
 [0.1.0]: https://github.com/floydiamarkv-byte/floydia-suite-desktop/releases/tag/v0.1.0

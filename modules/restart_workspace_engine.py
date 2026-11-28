@@ -75,7 +75,8 @@ def ping_host(ip: str, timeout_sec: float = 1.5) -> Tuple[bool, float]:
             ["ping", "-c", "1", "-W", str(max(1, int(timeout_sec))), ip],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True
+            text=True,
+            timeout=max(2.0, float(timeout_sec) + 1.0),
         )
         latency = (time.perf_counter() - t_start) * 1000.0
         if res.returncode == 0:
@@ -181,7 +182,8 @@ def execute_reboot_node(
     node: Dict[str, Any],
     env_map: Dict[str, str],
     dry_run: bool = False,
-    log_cb: Optional[Callable[[str, str], None]] = None
+    log_cb: Optional[Callable[[str, str], None]] = None,
+    is_cancelled: Optional[Callable[[], bool]] = None
 ) -> Tuple[bool, str]:
     """
     Ejecuta el reinicio de un nodo específico de forma segura.
@@ -192,6 +194,16 @@ def execute_reboot_node(
             log_cb(msg, level)
         else:
             print(f"[{level}] {msg}")
+
+    def _cancelled() -> bool:
+        try:
+            return bool(is_cancelled and is_cancelled())
+        except Exception:
+            return False
+
+    if _cancelled():
+        log("Reinicio cancelado por el usuario antes de empezar.", "WARN")
+        return False, "Cancelado por el usuario"
 
     resolved = get_resolved_node(node, env_map)
     n_id = resolved["id"]
@@ -221,6 +233,9 @@ def execute_reboot_node(
             ssh_cmd = ssh_base + [f"{user}@{ip}", "systemctl reboot || reboot"]
             sub_env = {**clean_env, **extra_env}
             
+            if _cancelled():
+                log(f"Reinicio cancelado antes de ejecutar en {n_name}.", "WARN")
+                return False, "Cancelado por el usuario"
             res = subprocess.run(ssh_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=8, env=sub_env)
             if res.returncode == 0 or _is_reboot_disconnect(res.stderr, res.returncode):
                 log(f"Comando de reinicio enviado a Proxmox ({ip}).", "SUCCESS")
@@ -245,6 +260,9 @@ def execute_reboot_node(
             ssh_cmd = ssh_base + [f"{user}@{ip}", remote_cmd]
             sub_env = {**clean_env, **extra_env}
             
+            if _cancelled():
+                log(f"Reinicio cancelado antes de ejecutar en {n_name}.", "WARN")
+                return False, "Cancelado por el usuario"
             res = subprocess.run(ssh_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=7, env=sub_env)
             if res.returncode == 0 or _is_reboot_disconnect(res.stderr, res.returncode):
                 log(f"Orden de reinicio aceptada por {n_name}.", "SUCCESS")
@@ -269,6 +287,9 @@ def execute_reboot_node(
             ssh_cmd = ssh_base + [f"{user}@{ip}", script_reboot]
             sub_env = {**clean_env, **extra_env}
             
+            if _cancelled():
+                log(f"Reinicio cancelado antes de ejecutar en {n_name}.", "WARN")
+                return False, "Cancelado por el usuario"
             proc = subprocess.Popen(ssh_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=sub_env)
             try:
                 out, err = proc.communicate(input="y\n", timeout=6)
@@ -293,6 +314,9 @@ def execute_reboot_node(
             log(f"Enviando solicitud de reinicio a TP-Link AP ({ip})...", "INFO")
             ssh_cmd = _build_ssh_base(user, ip, pwd, timeout_sec=4) + [f"{user}@{ip}", "reboot || /sbin/reboot"]
             
+            if _cancelled():
+                log(f"Reinicio cancelado antes de ejecutar en {n_name}.", "WARN")
+                return False, "Cancelado por el usuario"
             proc = subprocess.Popen(ssh_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=clean_env)
             try:
                 proc.communicate(timeout=5)

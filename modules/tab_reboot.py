@@ -268,7 +268,11 @@ class DefaultRebootEngine:
             return {"ping_ok": False, "latency_ms": 0, "port_ok": False, "status": "OFFLINE", "ip": ip}
 
     @staticmethod
-    def execute_reboot_node(node, env_map, dry_run=False, log_cb=None):
+    def execute_reboot_node(node, env_map, dry_run=False, log_cb=None, is_cancelled=None):
+        if is_cancelled and is_cancelled():
+            if log_cb:
+                log_cb("Reinicio cancelado antes de ejecutar.", "WARN")
+            return False, "Cancelado por el usuario"
         if log_cb:
             log_cb(f"⚠️ ERROR: restart_workspace_engine no disponible en el path para: {node.get('name')}", "ERROR")
         return False, "Motor real de reinicio no disponible"
@@ -388,7 +392,13 @@ class RebootSequenceWorker(QThread):
                 self.signals.log.emit(msg, lvl)
 
             try:
-                ok, detail = engine.execute_reboot_node(node, self.env_map, dry_run=self.dry_run, log_cb=log_cb)
+                ok, detail = engine.execute_reboot_node(
+                    node,
+                    self.env_map,
+                    dry_run=self.dry_run,
+                    log_cb=log_cb,
+                    is_cancelled=lambda: self.is_cancelled,
+                )
             except Exception as e_node:
                 ok, detail = False, f"Excepción durante reinicio: {e_node}"
 
@@ -933,21 +943,37 @@ class TabReboot(QWidget):
             QMessageBox.warning(self, "Secuencia Detenida", f"⚠️ {msg}")
 
     def cleanup(self):
-        """Detiene timers y espera el worker de forma determinista y cooperativa sin terminate()."""
+        """Detiene timers y espera el worker sin terminate(); retiene el worker vivo."""
         if hasattr(self, "timer") and self.timer is not None:
             self.timer.stop()
             self.timer = None
+        self._zombie_workers = [
+            w for w in getattr(self, "_zombie_workers", []) if is_worker_running(w)
+        ]
         if self.worker is not None:
-            stop_worker(self.worker, timeout_ms=1800)
-            self.worker = None
+            try:
+                self.worker.disconnect()
+            except (TypeError, RuntimeError, AttributeError):
+                pass
+            stopped = stop_worker(self.worker, timeout_ms=1800)
+            if not stopped:
+                # No anular: el QThread sigue bloqueado en I/O (subprocess/SSH).
+                self._zombie_workers.append(self.worker)
+                self.worker = None
+            else:
+                self.worker = None
 
     def wait_for_shutdown(self, timeout_ms: int = 2000) -> bool:
-        """Contrato FSU-002: verificación pasiva de que el worker activo terminó."""
-        if self.worker is None:
-            return True
+        """Contrato FSU-002: verificación real del worker activo y del retenido."""
+        if self.worker is not None:
+            try:
+                if is_worker_running(self.worker):
+                    return False
+            except RuntimeError:
+                pass
+        zombies = getattr(self, "_zombie_workers", [])
         try:
-            return not is_worker_running(self.worker)
+            return not any(is_worker_running(w) for w in zombies)
         except RuntimeError:
-            # El objeto C++ subyacente ya fue destruido: worker terminado.
             return True
 

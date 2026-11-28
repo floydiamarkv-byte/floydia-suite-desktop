@@ -129,15 +129,43 @@ def load_env_vars() -> Dict[str, str]:
 
 
 def sanitize_api_for_disk(api: Dict[str, Any]) -> Dict[str, Any]:
-    """Sanitiza campos sensibles antes de guardar en caché JSON."""
+    """Sanitiza campos sensibles antes de guardar en caché JSON.
+
+    Ninguna API key se persiste en el workspace (sincronizado a Dropbox): las claves
+    viven solo en el sidecar privado de ~/.config/floydia-suite/api_secrets.json.
+    """
     c = dict(api)
-    # Si la clave viene de una variable de entorno, no guardamos el raw secret en disco
-    if c.get("env_key") and c.get("api_key"):
+    if c.get("api_key"):
         c["api_key"] = ""
     return c
 
 
+SECRETS_FILE = os.path.expanduser("~/.config/floydia-suite/api_secrets.json")
+
+
+def _save_api_secrets(apis: list) -> None:
+    """Persiste las claves fuera del workspace, en un archivo 0600."""
+    secrets = {
+        a.get("id"): (a.get("api_key") or "")
+        for a in apis
+        if isinstance(a, dict) and a.get("id")
+    }
+    if secrets:
+        atomic_json_write(SECRETS_FILE, secrets)
+        try:
+            os.chmod(SECRETS_FILE, 0o600)
+        except OSError:
+            pass
+
+
+def _load_api_secrets() -> Dict[str, str]:
+    """Recupera las claves del sidecar privado (tolerante a fallos)."""
+    data = atomic_read_json(SECRETS_FILE, default={})
+    return data if isinstance(data, dict) else {}
+
+
 from modules.state_store import atomic_write_json as atomic_json_write, atomic_read_json
+from modules.state_store import sanitize_sensitive_text
 
 # B-04 (GLM): Archivo de registro de tumbas para APIs eliminadas intencionalmente
 DELETED_IDS_FILE = os.path.join(CACHE_DIR, "deleted_api_ids.json")
@@ -780,11 +808,26 @@ class PropagateAllWorker(CancellableThread):
         self.apis = list(apis)
 
     def _backup_file(self, path: str):
-        if os.path.exists(path):
-            try:
-                shutil.copy2(path, f"{path}.bak")
-            except Exception:
-                pass
+        """Backup con microsegundos y retencion acotada (nunca pisa el anterior)."""
+        if not os.path.exists(path):
+            return
+        try:
+            stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            bak = f"{path}.bak-{stamp}"
+            shutil.copy2(path, bak)
+            parent, base = os.path.dirname(path), os.path.basename(path)
+            siblings = sorted(
+                (n for n in os.listdir(parent or ".") if n.startswith(base + ".bak-")),
+                key=lambda n: os.path.getmtime(os.path.join(parent or ".", n)),
+                reverse=True,
+            )
+            for stale in siblings[5:]:
+                try:
+                    os.remove(os.path.join(parent or ".", stale))
+                except OSError:
+                    pass
+        except Exception:
+            pass
 
     def run(self):
         self.log_signal.emit("⚡ Iniciando propagación unificada 1-Clic hacia todos los agentes del ecosistema...")
@@ -834,6 +877,7 @@ class PropagateAllWorker(CancellableThread):
 
         # 3. Sincronización .env y Custom APIs Cache
         try:
+            _save_api_secrets(self.apis)
             sanitized_list = [sanitize_api_for_disk(a) for a in self.apis]
             sanitized_list.insert(0, {"id": "__seed_version__", "v": APIS_SEED_VERSION})
             atomic_json_write(APIS_CONFIG_FILE, sanitized_list)
@@ -851,12 +895,13 @@ class PropagateAllWorker(CancellableThread):
 
             if os.path.exists(sync_script):
                 import subprocess
-                res_sync = subprocess.run([sync_script], capture_output=True, text=True, timeout=15)
+                res_sync = subprocess.run([sync_script], capture_output=True, text=True, timeout=60)
                 if res_sync.returncode == 0:
                     results["DeepSeek_DSH"] = True
                     self.log_signal.emit("  ✅ DeepSeek Harness (DSH) sincronizado con SSOT canónico.")
                 else:
-                    self.log_signal.emit(f"  ⚠️ sync_models_all.sh retornó aviso: {res_sync.stderr[:60]}")
+                    safe_err = sanitize_sensitive_text(res_sync.stderr or "")[:60]
+                    self.log_signal.emit(f"  ⚠️ sync_models_all.sh retornó aviso: {safe_err}")
                     results["DeepSeek_DSH"] = self._generate_dsh_fallback(dsh_user, dsh_ws)
             else:
                 results["DeepSeek_DSH"] = self._generate_dsh_fallback(dsh_user, dsh_ws)
@@ -1462,6 +1507,12 @@ class TabApiManager(QWidget):
             except Exception:
                 loaded_apis = []
 
+        # Rehidratar claves desde el sidecar privado (nunca desde el workspace).
+        secrets = _load_api_secrets()
+        for api in loaded_apis:
+            if isinstance(api, dict) and not api.get("api_key") and api.get("id") in secrets:
+                api["api_key"] = secrets[api["id"]]
+
         # Migración idempotente de semilla: si el seed subió, actualizar los
         # campos gestionados de las entradas cacheadas (sin tocar api_key).
         if seed_version_seen < APIS_SEED_VERSION and loaded_apis:
@@ -1494,6 +1545,7 @@ class TabApiManager(QWidget):
                 api["api_key"] = self.env_map[env_k]
 
     def save_apis(self):
+        _save_api_secrets(self.apis)
         sanitized = [sanitize_api_for_disk(a) for a in self.apis]
         sanitized.insert(0, {"id": "__seed_version__", "v": APIS_SEED_VERSION})
         atomic_json_write(APIS_CONFIG_FILE, sanitized)

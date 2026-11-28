@@ -48,6 +48,12 @@ upstream) and issues in the operator's own network configuration.
 - Credential sanitization (`sanitize_for_persistence`) before any persistence
   of telemetry, logs or reports.
 - Protected-path allowlist with `realpath` resolution to close symlink bypass.
+- Path containment for every deletion: `path_within_scope()` requires the real
+  path to stay inside the category's declared root (glob prefixes are stripped);
+  out-of-scope targets are skipped as `OUT_OF_SCOPE`
+  (`tests/test_tab_cleaner.py`).
+- Hard timeouts on privileged deletion (`sudo -n rm/rmdir`) and ICMP probes, so
+  a hung mount or a blocked `sudo` cannot freeze the worker.
 - Policy guard: the MCP → DSH sync must never inject sandbox or approval
   policy (`tests/test_audit_remediation.py::test_dsh_sync_does_not_inject_danger_policy`).
 - No third-party analytics SDK: telemetry is stored locally only.
