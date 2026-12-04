@@ -44,7 +44,7 @@ from theme import (
     COLOR_BG_DARK, COLOR_BG_CARD, COLOR_BORDER, COLOR_PRIMARY_CYAN,
     COLOR_SECONDARY_BLUE, COLOR_SUCCESS, COLOR_DANGER, COLOR_WARNING,
     COLOR_TEXT_MAIN, COLOR_TEXT_MUTED, CancellableThread, stop_worker, is_worker_running,
-    get_provider_color, get_account_badge_label
+    get_provider_color, get_account_badge_label, FlowLayout
 )
 from modules.state_store import atomic_read_json, atomic_write_json, utc_now_iso
 import re
@@ -1901,6 +1901,7 @@ class TabRadar(QWidget):
         self.lbl_preset_desc = QLabel(PROBE_PRESETS["⚡ Ping Ultrarrápido (Latencia Pura)"]["desc"])
         self.lbl_preset_desc.setFont(QFont("Inter", 8))
         self.lbl_preset_desc.setStyleSheet(f"color: {COLOR_TEXT_MUTED};")
+        self.lbl_preset_desc.setWordWrap(True)
         p_row1.addWidget(self.lbl_preset_desc)
 
         probe_lay.addLayout(p_row1)
@@ -1926,12 +1927,11 @@ class TabRadar(QWidget):
         layout.addWidget(probe_box)
 
         # ── 4. Barra de Acciones, Exportación y Filtros Multi-Cuenta ─────────
-        action_bar = QHBoxLayout()
-        action_bar.setSpacing(6)
+        action_bar = FlowLayout(h_spacing=6, v_spacing=6)
         
         self.txt_search_model = QLineEdit()
         self.txt_search_model.setPlaceholderText("🔍 Filtrar por nombre, [C1], ID, proveedor o extracto...")
-        self.txt_search_model.setMinimumWidth(240)
+        self.txt_search_model.setMinimumWidth(180)
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
         self._search_timer.setInterval(150)
@@ -2053,6 +2053,7 @@ class TabRadar(QWidget):
         table_lay.setSpacing(4)
 
         self.table_models = QTableWidget()
+        self.table_models.setShowGrid(False)
         self.table_models.setColumnCount(8)
         self.table_models.setHorizontalHeaderLabels([
             "Sel", "Nombre / Cuenta / Badge", "Slug ID", "Proveedor", "Estado", "Latencia", "Contexto", "Extracto / Respuesta de Prueba"
@@ -2068,7 +2069,9 @@ class TabRadar(QWidget):
         self.table_models.setColumnWidth(4, 110)
         self.table_models.setColumnWidth(5, 100)
         self.table_models.setColumnWidth(6, 90)
-        self.table_models.setColumnWidth(7, 350)
+        self.table_models.horizontalHeader().setSectionResizeMode(7, QHeaderView.ResizeMode.Stretch)
+        self.table_models.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.table_models.setMinimumWidth(0)
         self.table_models.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table_models.setSortingEnabled(True)
 
@@ -3829,9 +3832,9 @@ class TabRadar(QWidget):
                 models_yaml = "\n".join(f"      - {mid}" for mid in pval["models"])
                 providers_yaml += f"""  {pkey}:
     name: "{pval['name']}"
-    env_key: {pval['env_key']}
+    key_env: {pval['env_key']}
     base_url: {pval['base_url']}
-    api: openai-completions
+    api_mode: chat_completions
     models:
 {models_yaml}
 """

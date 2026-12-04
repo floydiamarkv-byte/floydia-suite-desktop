@@ -19,10 +19,10 @@ import sys
 from pathlib import Path
 
 from PyQt6.QtCore import (
-    QEasingCurve, QPointF, QRectF, Qt, QThread, QTimer, QVariantAnimation, pyqtSignal,
+    QEasingCurve, QPointF, QRectF, Qt, QThread, QTimer, QUrl, QVariantAnimation, pyqtSignal,
 )
 from PyQt6.QtGui import (
-    QColor, QFont, QLinearGradient, QPainter, QPen, QPixmap, QRadialGradient,
+    QColor, QDesktopServices, QFont, QLinearGradient, QPainter, QPen, QPixmap, QRadialGradient,
 )
 from PyQt6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout, QWidget,
@@ -332,9 +332,17 @@ class LeverCard(QFrame):
         lay.addWidget(self.btn)
 
     def set_state(self, spec: dict, row: dict | None) -> None:
-        gears = [(k, g.get("label", k)) for k, g in (spec.get("gears") or {}).items()]
-        active = spec.get("active", gears[0][0] if gears else "")
-        self._writable = bool(spec.get("writable"))
+        raw = (spec.get("gears") or {})
+        active = spec.get("active", "")
+        active_dep = bool((raw.get(active) or {}).get("deprecated"))
+        gears = [(k, g.get("label", k)) for k, g in raw.items()
+                 if not g.get("deprecated") and k]
+        if active_dep and active:
+            gears = [(active, raw.get(active, {}).get("label", active) + " ⛔ DEPRECADO")] + gears
+        if not gears:
+            gears = [("", "—")]
+        active = active if active else gears[0][0]
+        self._writable = bool(spec.get("writable")) and not active_dep
         if active != self._last_active:
             self._dirty = False
             self._last_active = active
@@ -349,9 +357,11 @@ class LeverCard(QFrame):
         real = ((row or {}).get("detected") or {}).get("full", "—")
         pill = "OK" if ok else "DRIFT"
         color = COLOR_SUCCESS if ok else COLOR_WARNING
+        dep_note = ("<br><span style='color:%s'>⛔ marcha deprecada: solo rollback (CLI --allow-deprecated)</span>"
+                    % COLOR_WARNING) if active_dep else ""
         self.pending.setText(
             f"<span style='color:{color};font-weight:700'>{pill}</span> · {active}<br>"
-            f"<span style='font-size:9px'>{full or '—'}<br>real: {real}</span>"
+            f"<span style='font-size:9px'>{full or '—'}<br>real(archivo): {real}{dep_note}</span>"
         )
         self.btn.setEnabled(False)
         self.btn.setText("SOLO LECTURA" if not self._writable else "APLICAR")
@@ -411,6 +421,11 @@ class TabHarnessLever(QWidget):
         self.status.setWordWrap(True)
         self.status.setStyleSheet(f"color:{COLOR_TEXT_MUTED};font-size:11px;")
         bottom.addWidget(self.status, 1)
+        self.dashboard_btn = QPushButton("📊 CONSUMO OPENCODE")
+        self.dashboard_btn.setToolTip("Abrir dashboard de consumo OpenCode Go")
+        self.dashboard_btn.setStyleSheet(f"border-color:{COLOR_PRIMARY_CYAN};color:{COLOR_PRIMARY_CYAN};")
+        self.dashboard_btn.clicked.connect(self._open_dashboard)
+        bottom.addWidget(self.dashboard_btn)
         self.refresh_btn = QPushButton("REFRESCAR SSOT")
         self.refresh_btn.clicked.connect(lambda: self._refresh(full=True))
         bottom.addWidget(self.refresh_btn)
@@ -421,6 +436,10 @@ class TabHarnessLever(QWidget):
         self._timer.setInterval(3000)
         self._timer.timeout.connect(lambda: self._refresh(full=False))
         self._timer.start()
+
+    def _open_dashboard(self) -> None:
+        url = os.environ.get("S31_OPENCODE_DASHBOARD_URL", "https://floydiamarkv-byte.github.io/opencode-consumo/")
+        QDesktopServices.openUrl(QUrl(url))
 
     def _refresh(self, full: bool = False) -> None:
         if full and self._status_worker is None:
@@ -462,7 +481,8 @@ class TabHarnessLever(QWidget):
                 card.btn.setEnabled(False)
         drift = [a for a, r in self._rows.items() if not r.get("match")]
         self.status.setText(
-            "Todo alineado." if not drift else "Drift: " + ", ".join(drift)
+            ("Todo alineado." if not drift else "Drift: " + ", ".join(drift))
+            + "  · real=archivo (runtime requiere sonda C1: agent_gear status --live)"
         )
 
     def _on_request(self, agent: str, gear: str) -> None:

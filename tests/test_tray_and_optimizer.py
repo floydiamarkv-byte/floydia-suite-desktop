@@ -75,9 +75,9 @@ def test_visual_assets_and_scaling():
     assert im_logo.size == (512, 512), f"Logo debe ser 512x512, obtenido {im_logo.size}"
     assert im_logo.mode == "RGBA", "Logo debe ser RGBA"
 
-    # Validar paleta V6 en theme.py
-    assert theme.COLOR_PRIMARY_CYAN == "#00E5FF", "COLOR_PRIMARY_CYAN debe ser #00E5FF (Cian Neón V6)"
-    assert theme.COLOR_BG_DARK == "#0D1117", "COLOR_BG_DARK debe ser #0D1117 (Azul profundo V6)"
+    # Validar paleta Enterprise Slate en theme.py
+    assert theme.COLOR_PRIMARY_CYAN == "#5CB3AC", "COLOR_PRIMARY_CYAN debe ser #5CB3AC (Teal Empresarial)"
+    assert theme.COLOR_BG_DARK == "#111418", "COLOR_BG_DARK debe ser #111418 (Grafito Slate Empresarial)"
 
     # Validar helper de escalado con SmoothTransformation (requiere QApplication previa)
     os.environ["QT_QPA_PLATFORM"] = "offscreen"

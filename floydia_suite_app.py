@@ -26,7 +26,7 @@ from PyQt6.QtGui import QIcon, QFont, QPixmap, QCloseEvent, QGuiApplication, QAc
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QStackedWidget, QFrame, QStatusBar,
-    QSizePolicy, QSystemTrayIcon, QMenu
+    QSizePolicy, QSystemTrayIcon, QMenu, QMessageBox, QScrollArea
 )
 
 from theme import (
@@ -35,6 +35,13 @@ from theme import (
     COLOR_TEXT_MUTED, load_smooth_pixmap
 )
 from modules.state_store import atomic_read_json, atomic_write_json, utc_now_iso
+from modules.sudo_manager import (
+    get_sudo_mode, is_sudo_nopasswd_active,
+    enable_sudo_nopasswd, disable_sudo_nopasswd
+)
+
+TRAY_ICON_AGENT_ON = os.path.join(SUITE_DIR, "assets", "icons", "tray_agent_on.svg")
+TRAY_ICON_AGENT_OFF = os.path.join(SUITE_DIR, "assets", "icons", "tray_agent_off.svg")
 
 # Lazy Loading REAL (FSU-016): los módulos de pestañas solo se importan en su primer
 # acceso. El cold start ya no paga el import de las pestañas pesadas (radar, cleaner).
@@ -92,6 +99,11 @@ class FloydIASuiteApp(QMainWindow):
         self.init_ui(initial_tab)
         self.init_tray()
         self.restore_session_state(initial_tab)
+        self._last_sudo_mode: Optional[str] = None
+        self.refresh_sudo_status()
+        self.sudo_poll_timer = QTimer(self)
+        self.sudo_poll_timer.timeout.connect(self.refresh_sudo_status)
+        self.sudo_poll_timer.start(4000)
 
     def init_ui(self, initial_tab: int):
         central_widget = QWidget()
@@ -251,6 +263,14 @@ class FloydIASuiteApp(QMainWindow):
         header_lay.addWidget(self.lbl_current_title)
         header_lay.addStretch()
 
+        # Indicador + Botón de Modo Agente Sudo (NOPASSWD)
+        self.btn_agent_sudo = QPushButton("🔒 Modo Agente Sudo: OFF")
+        self.btn_agent_sudo.setObjectName("BtnAgentSudo")
+        self.btn_agent_sudo.setFont(QFont("Inter", 8, QFont.Weight.Bold))
+        self.btn_agent_sudo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_agent_sudo.clicked.connect(self.toggle_agent_sudo_mode)
+        header_lay.addWidget(self.btn_agent_sudo)
+
         # Botón Acción Rápida Global
         btn_fast_clean = QPushButton("Limpieza SRE Rápida")
         btn_fast_clean.setObjectName("BtnFastClean")
@@ -265,20 +285,27 @@ class FloydIASuiteApp(QMainWindow):
 
         content_lay.addWidget(header_frame)
 
-        # Stack de Pestañas (Contenedores para Lazy Loading)
+        # Stack de Pestañas (Contenedores con QScrollArea para evitar overflow)
         self.stack = QStackedWidget()
         for i in range(len(TAB_MODULE_KEYS)):
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+            scroll.setStyleSheet(f"QScrollArea {{ background-color: {COLOR_BG_DARK}; border: none; }}")
             container = QWidget()
+            container.setStyleSheet(f"background-color: {COLOR_BG_DARK};")
             c_lay = QVBoxLayout(container)
             c_lay.setContentsMargins(0, 0, 0, 0)
-            self.stack.addWidget(container)
+            scroll.setWidget(container)
+            self.stack.addWidget(scroll)
 
         content_lay.addWidget(self.stack)
         main_layout.addWidget(content_container)
 
         # Status Bar
         self.status_bar = QStatusBar()
-        self.status_bar.setStyleSheet("background-color: #070D14; color: #94A3B8; border-top: 1px solid #1E3A5F; padding: 4px;")
+        self.status_bar.setStyleSheet(f"background-color: {COLOR_BG_DARK}; color: {COLOR_TEXT_MUTED}; border-top: 1px solid {COLOR_BORDER}; padding: 4px;")
         self.status_bar.showMessage("🟢 FloydIA Suite 2.0 activa. Persistencia atómica de sesión habilitada.")
         self.setStatusBar(self.status_bar)
 
@@ -295,7 +322,8 @@ class FloydIASuiteApp(QMainWindow):
                 tab_class = _load_tab_class(index)
                 tab_widget = tab_class()
                 self.tab_instances[index] = tab_widget
-                container = self.stack.widget(index)
+                scroll = self.stack.widget(index)
+                container = scroll.widget() if isinstance(scroll, QScrollArea) else scroll
                 container.layout().addWidget(tab_widget)
                 self._apply_pending_module_states()
             except Exception as exc:
@@ -479,7 +507,12 @@ class FloydIASuiteApp(QMainWindow):
         self.action_toggle_window.triggered.connect(self.toggle_window_visibility)
         tray_menu.addAction(self.action_toggle_window)
 
-        # 2. Ejecutar Limpieza Rápida
+        # 2. Toggle Modo Agente Sudo (NOPASSWD)
+        self.action_toggle_sudo = QAction("🔑 Activar Modo Agente Sudo", self)
+        self.action_toggle_sudo.triggered.connect(self.toggle_agent_sudo_mode)
+        tray_menu.addAction(self.action_toggle_sudo)
+
+        # 3. Ejecutar Limpieza Rápida
         self.action_quick_clean = QAction("Ejecutar Limpieza Rápida", self)
         self.action_quick_clean.triggered.connect(self.trigger_quick_clean_from_tray)
         tray_menu.addAction(self.action_quick_clean)
@@ -520,6 +553,87 @@ class FloydIASuiteApp(QMainWindow):
         else:
             self.restore_and_focus()
 
+    def refresh_sudo_status(self):
+        """Sincroniza el indicador de cabecera, el icono del tray y TabCleaner con la verdad del sistema."""
+        mode = get_sudo_mode()
+        nopass = (mode == "nopasswd")
+
+        if hasattr(self, "btn_agent_sudo"):
+            if mode == "nopasswd":
+                self.btn_agent_sudo.setText("🟢 Modo Agente Sudo: ON")
+                self.btn_agent_sudo.setToolTip(
+                    "sudo NOPASSWD ACTIVO para agentes IA y tareas SRE.\n"
+                    "Clic para revocar y volver a Modo Seguro."
+                )
+                self.btn_agent_sudo.setStyleSheet(
+                    "color: #10B981; background-color: rgba(16, 185, 129, 0.16); "
+                    "border: 1px solid #10B981; border-radius: 6px; padding: 6px 12px;"
+                )
+            elif mode == "ticket":
+                self.btn_agent_sudo.setText("🟡 Sudo Ticket: Temporal")
+                self.btn_agent_sudo.setToolTip(
+                    "Ticket sudo temporal activo (sin regla NOPASSWD persistente).\n"
+                    "Clic para activar Modo Agente Sudo (NOPASSWD)."
+                )
+                self.btn_agent_sudo.setStyleSheet(
+                    "color: #F59E0B; background-color: rgba(245, 158, 11, 0.16); "
+                    "border: 1px solid #F59E0B; border-radius: 6px; padding: 6px 12px;"
+                )
+            else:
+                self.btn_agent_sudo.setText("🔒 Modo Agente Sudo: OFF")
+                self.btn_agent_sudo.setToolTip(
+                    "Modo Seguro: sudo requiere contraseña.\n"
+                    "Clic para activar Modo Agente Sudo (NOPASSWD)."
+                )
+                self.btn_agent_sudo.setStyleSheet(
+                    "color: #94A3B8; background-color: rgba(148, 163, 184, 0.12); "
+                    "border: 1px solid #475569; border-radius: 6px; padding: 6px 12px;"
+                )
+
+        if hasattr(self, "tray_icon") and self.tray_icon:
+            icon_path = TRAY_ICON_AGENT_ON if nopass else TRAY_ICON_AGENT_OFF
+            if os.path.exists(icon_path):
+                self.tray_icon.setIcon(QIcon(icon_path))
+            if nopass:
+                self.tray_icon.setToolTip("FloydIA Suite 2.0 — 🟢 Modo Agente Sudo: ON (NOPASSWD)")
+            else:
+                self.tray_icon.setToolTip("FloydIA Suite 2.0 — 🔒 Modo Seguro (Sudo con contraseña)")
+
+        if hasattr(self, "action_toggle_sudo"):
+            self.action_toggle_sudo.setText(
+                "🔒 Desactivar Modo Agente Sudo" if nopass else "🟢 Activar Modo Agente Sudo (NOPASSWD)"
+            )
+
+        # Sincronizar pestaña Cleaner (índice 2) si ya fue instanciada
+        if len(self.tab_instances) > 2 and self.tab_instances[2] is not None:
+            sync_fn = getattr(self.tab_instances[2], "sync_sudo_status_from_system", None)
+            if callable(sync_fn):
+                sync_fn()
+
+        self._last_sudo_mode = mode
+
+    def toggle_agent_sudo_mode(self):
+        """Activa o revoca sudo NOPASSWD sin pedir contraseña cuando ya hay privilegios."""
+        currently_active = is_sudo_nopasswd_active()
+        if currently_active:
+            ok, msg = disable_sudo_nopasswd()
+        else:
+            ok, msg = enable_sudo_nopasswd()
+
+        self.refresh_sudo_status()
+        if ok:
+            if hasattr(self, "status_bar") and self.status_bar:
+                self.status_bar.showMessage(f"{'🟢' if not currently_active else '🔒'} {msg}", 5000)
+            if hasattr(self, "tray_icon") and self.tray_icon and self.tray_icon.isVisible():
+                self.tray_icon.showMessage(
+                    "FloydIA Suite 2.0 — Modo Agente Sudo",
+                    msg,
+                    QSystemTrayIcon.MessageIcon.Information,
+                    3000,
+                )
+        else:
+            QMessageBox.warning(self, "Modo Agente Sudo", msg)
+
     def trigger_quick_clean_from_tray(self):
         """Ejecuta la limpieza rápida y emite notificación en el tray."""
         self.quick_clean_action()
@@ -550,7 +664,9 @@ class FloydIASuiteApp(QMainWindow):
           FASE 2: Recopilar estado de sesión de UI y módulos.
           FASE 3: Persistencia atómica de session_state.json.
         """
-        # Ocultar icono del System Tray para evitar iconos huérfanos en panel
+        # Ocultar icono del System Tray y detener timer de sudo
+        if hasattr(self, "sudo_poll_timer") and self.sudo_poll_timer:
+            self.sudo_poll_timer.stop()
         if hasattr(self, "tray_icon") and self.tray_icon:
             self.tray_icon.hide()
 
@@ -603,6 +719,7 @@ def main():
 
     parser = argparse.ArgumentParser(description="FloydIA Suite 2.0 — Centro Unificado de Comando")
     parser.add_argument("--tab", type=str, default=None, help="Pestaña inicial (reboot, optimizer, cleaner, mcp, radar, apis, diag)")
+    parser.add_argument("--tray", action="store_true", help="Iniciar minimizado en la bandeja del sistema (System Tray)")
     args = parser.parse_args()
 
     tab_map = {
@@ -659,7 +776,10 @@ def main():
     sig_timer.start(300)
     
     window = FloydIASuiteApp(initial_tab=init_tab)
-    window.show()
+    if args.tray and QSystemTrayIcon.isSystemTrayAvailable():
+        window.hide()
+    else:
+        window.show()
     
     sys.exit(app.exec())
 

@@ -6,8 +6,9 @@ FLOYDIA SUITE 2.0 — Sistema de Diseño, Paleta y Tema QSS (FLOYDIA V6)
 import os
 import threading
 from typing import Optional
-from PyQt6.QtCore import QThread, Qt
+from PyQt6.QtCore import QThread, Qt, QRect, QSize, QPoint
 from PyQt6.QtGui import QPixmap
+from PyQt6.QtWidgets import QLayout, QSizePolicy
 
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 ASSETS_DIR = os.path.join(PROJECT_ROOT, "assets")
@@ -57,21 +58,22 @@ def load_smooth_pixmap(path: str, width: int, height: int) -> QPixmap:
 ICON_APP = resolve_app_icon()
 SIDEBAR_LOGO = resolve_sidebar_logo()
 
-# Colores de Marca FLOYDIA V6 (Contrato Oficial Unificado)
-COLOR_BG_DARK = "#0D1117"       # Azul profundo FLOYDIA V6
-COLOR_BG_CARD = "#0C1322"
-COLOR_BG_CARD_HOVER = "#101C30"
-COLOR_BG_ACTIVE = "#10283D"
-COLOR_BORDER = "#1E3A5F"
-COLOR_BORDER_FOCUS = "#00E5FF"
-COLOR_PRIMARY_CYAN = "#00E5FF"   # Cian Neón FLOYDIA V6
-COLOR_PRIMARY_HOVER = "#20FFE0"
-COLOR_SECONDARY_BLUE = "#00BBF9"
-COLOR_TEXT_MAIN = "#F5F8F7"
-COLOR_TEXT_MUTED = "#A8B3C2"
-COLOR_DANGER = "#EF4444"
-COLOR_SUCCESS = "#10B981"
-COLOR_WARNING = "#F59E0B"
+# Colores de Marca FLOYDIA Enterprise Slate (Regla 90/8/2, cero halación)
+COLOR_BG_DARK = "#111418"       # Grafito-slate elevado (base principal)
+COLOR_BG_CARD = "#171B21"       # Superficie de tarjetas y tablas
+COLOR_BG_CARD_HOVER = "#1D222A"
+COLOR_BG_ACTIVE = "#232A35"
+COLOR_BORDER = "#262D38"        # Divisor sutil silencioso
+COLOR_BORDER_FOCUS = "#3B7D82"
+COLOR_PRIMARY_CYAN = "#5CB3AC"  # Teal empresarial FloydIA (para acentos de texto e iconos)
+COLOR_PRIMARY_ACCENT = "#1D7270"  # Teal sólido para botones primarios y marca activa
+COLOR_PRIMARY_HOVER = "#217E7B"
+COLOR_SECONDARY_BLUE = "#5B8EC9"
+COLOR_TEXT_MAIN = "#D8DEE9"     # Off-white descansado (sin halación)
+COLOR_TEXT_MUTED = "#8B95A5"
+COLOR_DANGER = "#D46262"
+COLOR_SUCCESS = "#4CA87A"
+COLOR_WARNING = "#D49B4B"
 
 # Colores Temáticos por Proveedor (Taxonomía Multi-Cuenta)
 COLOR_PROV_GOOGLE = "#00F5D4"       # Cyan brillante
@@ -215,24 +217,24 @@ QWidget {{
 
 /* Sidebar de Navegación */
 QFrame#Sidebar {{
-    background-color: #0E1724;
+    background-color: {COLOR_BG_DARK};
     border-right: 1px solid {COLOR_BORDER};
     min-width: 230px;
     max-width: 250px;
 }}
 
 QFrame#HeaderFrame {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #152638, stop:1 #0B111C);
-    border-bottom: 2px solid {COLOR_PRIMARY_CYAN};
+    background-color: {COLOR_BG_CARD};
+    border-bottom: 1px solid {COLOR_BORDER};
     padding: 10px 16px;
 }}
 
-/* Botones de Navegación Sidebar Estilo macOS */
+/* Botones de Navegación Sidebar Estilo Empresarial */
 QPushButton[class="NavBtn"], QPushButton.NavBtn, QPushButton[active] {{
     background-color: transparent;
     color: {COLOR_TEXT_MUTED};
     border: 1px solid transparent;
-    border-radius: 8px;
+    border-radius: 6px;
     padding: 6px 12px;
     font-weight: 600;
     font-size: 12px;
@@ -240,48 +242,48 @@ QPushButton[class="NavBtn"], QPushButton.NavBtn, QPushButton[active] {{
 }}
 
 QPushButton[class="NavBtn"]:hover, QPushButton.NavBtn:hover {{
-    background-color: #16273F;
-    border: 1px solid #1E3A5F;
+    background-color: {COLOR_BG_CARD_HOVER};
+    border: 1px solid transparent;
     color: {COLOR_TEXT_MAIN};
 }}
 
 QPushButton[class="NavBtn"][active="true"], QPushButton.NavBtn[active="true"], QPushButton[active="true"] {{
-    background-color: #152E4A;
-    color: {COLOR_PRIMARY_CYAN};
-    border: 1px solid #1E3A5F;
-    border-left: 4px solid {COLOR_PRIMARY_CYAN};
-    font-weight: 700;
+    background-color: {COLOR_BG_ACTIVE};
+    color: {COLOR_TEXT_MAIN};
+    border: 1px solid {COLOR_BORDER};
+    border-left: 3px solid {COLOR_PRIMARY_ACCENT};
+    font-weight: 600;
 }}
 
 /* Tarjetas Bento */
 QFrame[class="CardFrame"], QFrame.CardFrame, QFrame#CardFrame {{
     background-color: {COLOR_BG_CARD};
     border: 1px solid {COLOR_BORDER};
-    border-radius: 10px;
+    border-radius: 8px;
     padding: 10px;
 }}
 
 QFrame[class="CardFrame"]:hover, QFrame.CardFrame:hover, QFrame#CardFrame:hover {{
-    border: 1px solid {COLOR_PRIMARY_CYAN};
+    border: 1px solid #323B49;
     background-color: {COLOR_BG_CARD_HOVER};
 }}
 
 QFrame#NodeCard {{
-    background-color: #132232;
-    border: 1px solid #1F364D;
+    background-color: {COLOR_BG_CARD};
+    border: 1px solid {COLOR_BORDER};
     border-radius: 8px;
 }}
 
 QFrame#NodeCard:hover {{
-    border: 1px solid {COLOR_PRIMARY_CYAN};
-    background-color: #162C44;
+    border: 1px solid {COLOR_BORDER_FOCUS};
+    background-color: {COLOR_BG_CARD_HOVER};
 }}
 
-/* Botones Generales Elásticos y Ergonómicos */
+/* Botones Generales Sobrios */
 QPushButton {{
-    background-color: #1A324A;
+    background-color: {COLOR_BG_CARD};
     color: {COLOR_TEXT_MAIN};
-    border: 1px solid #2B4E73;
+    border: 1px solid {COLOR_BORDER};
     border-radius: 6px;
     padding: 6px 12px;
     font-weight: 600;
@@ -289,52 +291,52 @@ QPushButton {{
 }}
 
 QPushButton:hover {{
-    background-color: #234363;
-    border: 1px solid {COLOR_PRIMARY_CYAN};
-    color: {COLOR_PRIMARY_HOVER};
+    background-color: {COLOR_BG_CARD_HOVER};
+    border: 1px solid #364152;
+    color: {COLOR_TEXT_MAIN};
 }}
 
 QPushButton#PrimaryBtn {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {COLOR_PRIMARY_CYAN}, stop:1 #0EBA99);
-    color: #0B111C;
-    border: none;
+    background-color: {COLOR_PRIMARY_ACCENT};
+    color: #F4F7F9;
+    border: 1px solid #268986;
     border-radius: 6px;
     font-size: 12px;
-    font-weight: 800;
+    font-weight: 600;
     padding: 7px 14px;
-    letter-spacing: 0.3px;
 }}
 
 QPushButton#PrimaryBtn:hover {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {COLOR_PRIMARY_HOVER}, stop:1 {COLOR_PRIMARY_CYAN});
-    color: #000000;
+    background-color: {COLOR_PRIMARY_HOVER};
+    border-color: #2E9B97;
+    color: #FFFFFF;
 }}
 
 QPushButton#PrimaryBtn:disabled {{
-    background-color: #2A3B4C;
-    color: #6B7C8E;
-    border: none;
+    background-color: {COLOR_BG_ACTIVE};
+    color: #596373;
+    border: 1px solid {COLOR_BORDER};
 }}
 
 QPushButton#DangerBtn {{
-    background-color: #7F1D1D;
-    color: #FEE2E2;
-    border: 1px solid {COLOR_DANGER};
+    background-color: rgba(212, 98, 98, 0.14);
+    color: {COLOR_DANGER};
+    border: 1px solid rgba(212, 98, 98, 0.40);
     border-radius: 6px;
-    font-weight: 700;
+    font-weight: 600;
     font-size: 12px;
     padding: 6px 12px;
 }}
 
 QPushButton#DangerBtn:hover {{
-    background-color: #991B1B;
-    border: 1px solid #F87171;
+    background-color: rgba(212, 98, 98, 0.24);
+    border: 1px solid {COLOR_DANGER};
 }}
 
 QPushButton#SecondaryBtn {{
-    background-color: #1A2E44;
-    color: {COLOR_SECONDARY_BLUE};
-    border: 1px solid #2D4C6B;
+    background-color: {COLOR_BG_CARD};
+    color: {COLOR_TEXT_MAIN};
+    border: 1px solid {COLOR_BORDER};
     border-radius: 6px;
     padding: 6px 12px;
     font-weight: 600;
@@ -342,15 +344,15 @@ QPushButton#SecondaryBtn {{
 }}
 
 QPushButton#SecondaryBtn:hover {{
-    background-color: #223D5B;
-    border: 1px solid {COLOR_SECONDARY_BLUE};
-    color: #38BDF8;
+    background-color: {COLOR_BG_CARD_HOVER};
+    border: 1px solid #364152;
+    color: #F4F7F9;
 }}
 
 QPushButton#ArrowBtn {{
-    background-color: #1F364D;
-    color: {COLOR_PRIMARY_CYAN};
-    border: 1px solid #2D4C6B;
+    background-color: {COLOR_BG_CARD};
+    color: {COLOR_TEXT_MUTED};
+    border: 1px solid {COLOR_BORDER};
     border-radius: 4px;
     padding: 2px 6px;
     font-weight: bold;
@@ -358,59 +360,59 @@ QPushButton#ArrowBtn {{
 }}
 
 QPushButton#ArrowBtn:hover {{
-    background-color: {COLOR_PRIMARY_CYAN};
-    color: #0B111C;
+    background-color: {COLOR_PRIMARY_ACCENT};
+    color: #F4F7F9;
 }}
 
 /* Botones de Acción Especial y Propagación 1-Clic */
 QPushButton#ActionSyncBtn {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #10B981, stop:1 #00F5D4);
-    color: #050911;
-    font-weight: 800;
+    background-color: {COLOR_PRIMARY_ACCENT};
+    color: #F4F7F9;
+    font-weight: 600;
     font-size: 12px;
-    border: none;
+    border: 1px solid #268986;
     border-radius: 6px;
     padding: 7px 14px;
 }}
 
 QPushButton#ActionSyncBtn:hover {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #34D399, stop:1 #20FFE0);
-    color: #000000;
+    background-color: {COLOR_PRIMARY_HOVER};
+    color: #FFFFFF;
 }}
 
 QPushButton#DeepSeekActionBtn {{
-    background-color: #0369A1;
-    color: #F0F9FF;
-    border: 1px solid #38BDF8;
+    background-color: #1F3552;
+    color: {COLOR_TEXT_MAIN};
+    border: 1px solid #33527A;
     border-radius: 6px;
     padding: 6px 12px;
-    font-weight: 700;
+    font-weight: 600;
     font-size: 11px;
 }}
 
 QPushButton#DeepSeekActionBtn:hover {{
-    background-color: #0284C7;
-    border: 1px solid #7DD3FC;
+    background-color: #284468;
+    border: 1px solid {COLOR_SECONDARY_BLUE};
     color: #FFFFFF;
 }}
 
 /* Entradas y Textos */
 QLineEdit, QPlainTextEdit, QTextEdit {{
-    background-color: #070D14;
+    background-color: {COLOR_BG_DARK};
     color: {COLOR_TEXT_MAIN};
     border: 1px solid {COLOR_BORDER};
     border-radius: 6px;
-    padding: 8px;
-    selection-background-color: {COLOR_PRIMARY_CYAN};
-    selection-color: #0B111C;
+    padding: 7px 9px;
+    selection-background-color: {COLOR_PRIMARY_ACCENT};
+    selection-color: #F4F7F9;
 }}
 
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus {{
-    border: 1px solid {COLOR_PRIMARY_CYAN};
+    border: 1px solid {COLOR_BORDER_FOCUS};
 }}
 
 QComboBox {{
-    background-color: #132233;
+    background-color: {COLOR_BG_CARD};
     color: {COLOR_TEXT_MAIN};
     border: 1px solid {COLOR_BORDER};
     border-radius: 6px;
@@ -418,69 +420,68 @@ QComboBox {{
 }}
 
 QComboBox:hover {{
-    border: 1px solid {COLOR_PRIMARY_CYAN};
+    border: 1px solid {COLOR_BORDER_FOCUS};
 }}
 
 QComboBox QAbstractItemView {{
-    background-color: #152638;
+    background-color: {COLOR_BG_CARD};
     color: {COLOR_TEXT_MAIN};
-    selection-background-color: #1A3A5A;
-    selection-color: {COLOR_PRIMARY_CYAN};
+    selection-background-color: {COLOR_BG_ACTIVE};
+    selection-color: {COLOR_TEXT_MAIN};
     border: 1px solid {COLOR_BORDER};
 }}
 
 /* Tablas y Listas */
 QTableWidget {{
-    background-color: #080E18;
+    background-color: {COLOR_BG_CARD};
     border: 1px solid {COLOR_BORDER};
     border-radius: 8px;
-    gridline-color: #162638;
-    selection-background-color: #17344D;
+    gridline-color: #1E242E;
+    selection-background-color: rgba(29, 114, 112, 0.22);
     selection-color: {COLOR_TEXT_MAIN};
 }}
 
 QTableWidget::item {{
     padding: 5px;
-    border-bottom: 1px solid #132233;
+    border-bottom: 1px solid #1E242E;
 }}
 
 QTableWidget::item:selected {{
-    background-color: #1A3857;
-    color: {COLOR_PRIMARY_CYAN};
+    background-color: rgba(29, 114, 112, 0.22);
+    color: {COLOR_TEXT_MAIN};
 }}
 
 QHeaderView::section {{
-    background-color: #0E1A29;
+    background-color: #14181E;
     color: {COLOR_TEXT_MUTED};
-    padding: 6px 10px;
+    padding: 6px 8px;
     border: none;
-    border-bottom: 2px solid {COLOR_BORDER};
-    border-right: 1px solid #132233;
-    font-weight: 700;
+    border-bottom: 1px solid {COLOR_BORDER};
+    font-weight: 600;
     font-size: 12px;
 }}
 
 QHeaderView::section:hover {{
-    background-color: #15273C;
-    color: {COLOR_PRIMARY_CYAN};
+    background-color: {COLOR_BG_CARD_HOVER};
+    color: {COLOR_TEXT_MAIN};
 }}
 
 /* Scrollbars */
 QScrollBar:vertical {{
-    background-color: #070D14;
+    background-color: {COLOR_BG_DARK};
     width: 8px;
     margin: 0px;
     border-radius: 4px;
 }}
 
 QScrollBar::handle:vertical {{
-    background-color: #223D5B;
+    background-color: #2E3746;
     min-height: 20px;
     border-radius: 4px;
 }}
 
 QScrollBar::handle:vertical:hover {{
-    background-color: {COLOR_PRIMARY_CYAN};
+    background-color: {COLOR_BORDER_FOCUS};
 }}
 
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
@@ -488,20 +489,20 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
 }}
 
 QScrollBar:horizontal {{
-    background-color: #070D14;
+    background-color: {COLOR_BG_DARK};
     height: 8px;
     margin: 0px;
     border-radius: 4px;
 }}
 
 QScrollBar::handle:horizontal {{
-    background-color: #223D5B;
+    background-color: #2E3746;
     min-width: 20px;
     border-radius: 4px;
 }}
 
 QScrollBar::handle:horizontal:hover {{
-    background-color: {COLOR_PRIMARY_CYAN};
+    background-color: {COLOR_BORDER_FOCUS};
 }}
 
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
@@ -513,14 +514,14 @@ QProgressBar {{
     border: 1px solid {COLOR_BORDER};
     border-radius: 6px;
     text-align: center;
-    background-color: #070D14;
-    color: #FFFFFF;
-    font-weight: bold;
+    background-color: {COLOR_BG_DARK};
+    color: {COLOR_TEXT_MAIN};
+    font-weight: 600;
     height: 18px;
 }}
 
 QProgressBar::chunk {{
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {COLOR_PRIMARY_CYAN}, stop:1 {COLOR_SECONDARY_BLUE});
+    background-color: {COLOR_PRIMARY_ACCENT};
     border-radius: 5px;
 }}
 
@@ -533,25 +534,25 @@ QTabWidget::pane {{
 }}
 
 QTabBar::tab {{
-    background-color: #0E1A29;
+    background-color: {COLOR_BG_DARK};
     color: {COLOR_TEXT_MUTED};
     border: 1px solid {COLOR_BORDER};
     border-bottom: none;
     border-top-left-radius: 6px;
     border-top-right-radius: 6px;
-    padding: 8px 16px;
+    padding: 7px 14px;
     margin-right: 4px;
     font-weight: 600;
 }}
 
 QTabBar::tab:selected {{
     background-color: {COLOR_BG_CARD};
-    color: {COLOR_PRIMARY_CYAN};
-    border-top: 2px solid {COLOR_PRIMARY_CYAN};
+    color: {COLOR_TEXT_MAIN};
+    border-top: 2px solid {COLOR_PRIMARY_ACCENT};
 }}
 
 QTabBar::tab:hover:!selected {{
-    background-color: #16283D;
+    background-color: {COLOR_BG_CARD_HOVER};
     color: {COLOR_TEXT_MAIN};
 }}
 
@@ -638,3 +639,88 @@ QMessageBox QPushButton:default:hover, QDialog QPushButton:default:hover {{
     color: #FFFFFF;
 }}
 """
+
+
+class FlowLayout(QLayout):
+    """Layout responsivo que envuelve widgets en múltiples filas según el ancho disponible."""
+
+    def __init__(self, parent=None, margin: int = 0, h_spacing: int = 6, v_spacing: int = 6):
+        super().__init__(parent)
+        self._items = []
+        self._h_space = h_spacing
+        self._v_space = v_spacing
+        self.setContentsMargins(margin, margin, margin, margin)
+
+    def addItem(self, item):
+        self._items.append(item)
+
+    def addStretch(self, _stretch: int = 0):
+        """Compatibilidad con código que llama addStretch() en barras QHBoxLayout."""
+        pass
+
+    def horizontalSpacing(self) -> int:
+        return self._h_space
+
+    def verticalSpacing(self) -> int:
+        return self._v_space
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int):
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index: int):
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self):
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:
+        return True
+
+    def heightForWidth(self, width: int) -> int:
+        return self._do_layout(QRect(0, 0, width, 0), True)
+
+    def setGeometry(self, rect: QRect):
+        super().setGeometry(rect)
+        self._do_layout(rect, False)
+
+    def sizeHint(self) -> QSize:
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        left, top, right, bottom = self.getContentsMargins()
+        size += QSize(left + right, top + bottom)
+        return size
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        left, top, right, bottom = self.getContentsMargins()
+        effective = rect.adjusted(left, top, -right, -bottom)
+        x = effective.x()
+        y = effective.y()
+        line_height = 0
+        for item in self._items:
+            wid = item.widget()
+            if wid is not None and not wid.isVisible():
+                continue
+            space_x = self._h_space
+            space_y = self._v_space
+            next_x = x + item.sizeHint().width() + space_x
+            if next_x - space_x > effective.right() and line_height > 0:
+                x = effective.x()
+                y = y + line_height + space_y
+                next_x = x + item.sizeHint().width() + space_x
+                line_height = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), item.sizeHint()))
+            x = next_x
+            line_height = max(line_height, item.sizeHint().height())
+        return y + line_height - rect.y() + bottom

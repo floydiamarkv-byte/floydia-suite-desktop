@@ -16,33 +16,36 @@ import time
 import shutil
 import sqlite3
 import fnmatch
+import tempfile
 import subprocess
 from typing import Dict, Any, List, Optional, Tuple, Set, Generator
 
 import psutil
-from PyQt6.QtCore import Qt, QSize, pyqtSignal, QTimer, QThread, QObject
+from PyQt6.QtCore import Qt, QSize, pyqtSignal, QTimer, QThread, QObject, QRect
 from PyQt6.QtGui import QFont, QColor, QCursor, QIcon
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QCheckBox, QFrame, QProgressBar, QPlainTextEdit, QGridLayout,
     QMessageBox, QTreeWidget, QTreeWidgetItem, QHeaderView,
-    QLineEdit, QSplitter, QAbstractItemView, QSizePolicy, QInputDialog
+    QLineEdit, QSplitter, QAbstractItemView, QSizePolicy, QInputDialog,
+    QTableWidget, QTableWidgetItem, QTabWidget, QStyle, QStyleOptionButton
 )
 
 from theme import (
-    COLOR_BG_DARK, COLOR_BG_CARD, COLOR_BORDER, COLOR_PRIMARY_CYAN,
+    COLOR_BG_DARK, COLOR_BG_CARD, COLOR_BG_ACTIVE, COLOR_BORDER, COLOR_PRIMARY_CYAN,
     COLOR_SECONDARY_BLUE, COLOR_SUCCESS, COLOR_DANGER, COLOR_WARNING,
-    COLOR_TEXT_MAIN, COLOR_TEXT_MUTED, CancellableThread, stop_worker
+    COLOR_TEXT_MAIN, COLOR_TEXT_MUTED, CancellableThread, stop_worker, FlowLayout
+)
+
+
+from modules.sudo_manager import (
+    get_sudo_mode, is_sudo_nopasswd_active, is_sudo_session_active
 )
 
 
 def check_sudo_active() -> bool:
     """Comprueba de forma no bloqueante si sudo está habilitado sin solicitar contraseña."""
-    try:
-        res = subprocess.run(["sudo", "-n", "true"], capture_output=True, check=False)
-        return res.returncode == 0
-    except Exception:
-        return False
+    return is_sudo_session_active()
 
 # ── 1. CONFIGURACIÓN Y RUTAS SRE ──────────────────────────────────────────────
 CURRENT_USER = os.environ.get("USER", "tec")
@@ -581,6 +584,241 @@ class ActionCommand(BleachAction):
             yield (0, f"{cmd_str} ({exc})", "ERROR")
 
 
+class ActionChromeLogout(BleachAction):
+    """
+    Cierre de sesión total de cuentas Google y web en un perfil Chromium.
+    Purga Cookies, Sessions, Accounts/GCM/Sync Data, Login Data For Account,
+    token_service en Web Data (sin tocar autofill/tarjetas) y account_info en Preferences.
+    Preserva 100% Bitwarden (nngceckbapebfimnlniiiahkandclblb), Bookmarks, Extensions y Login Data local.
+    """
+    LOGOUT_FILES = [
+        "Cookies", "Cookies-journal", "Cookies-wal", "Cookies-shm",
+        "Network/Cookies", "Network/Cookies-journal", "Network/Cookies-wal", "Network/Cookies-shm",
+        "Safe Browsing Cookies", "Safe Browsing Cookies-journal",
+        "Network Persistent State", "Network/Network Persistent State",
+        "Network/TransportSecurity",
+        "Network/Trust Tokens", "Network/Trust Tokens-journal",
+        "Network/Reporting and Nel", "Network/Reporting and Nel-journal",
+        "Network/Reporting and NEL", "Network/Reporting and NEL-journal",
+        "Current Session", "Current Tabs", "Last Session", "Last Tabs",
+        "Login Data For Account", "Login Data For Account-journal",
+        "Login Data For Account-wal", "Login Data For Account-shm",
+        "Account Web Data", "Account Web Data-journal", "Account Web Data-wal", "Account Web Data-shm",
+        "AccountBookmarks", "AccountBookmarks.bak",
+        "EncryptedAccountBookmarks2", "EncryptedAccountBookmarks2.bak",
+    ]
+    LOGOUT_DIRS = [
+        "Sessions",
+        "Sessions_Encrypted",
+        "Session Storage",
+        "Accounts",
+        "GCM Store",
+        "Sync Data",
+    ]
+    GAIA_CACHE_KEYS = frozenset({
+        "gaia_id", "gaia_name", "gaia_given_name", "gaia_picture_file_name",
+        "user_name", "hosted_domain", "is_consented_primary_account",
+        "last_downloaded_gaia_picture_url_with_size", "has_gaia_picture",
+        "account_categories", "signin.with_credential_provider",
+    })
+
+    def __init__(self, profile_dir: str, description: str = "Logout Google & Sesiones"):
+        super().__init__(description)
+        self.profile_dir = os.path.abspath(os.path.expanduser(profile_dir))
+
+    @staticmethod
+    def _has_bitwarden(path_str: str) -> bool:
+        parts = os.path.normpath(path_str).split(os.sep)
+        return BITWARDEN_EXTENSION_ID in path_str or "Extensions" in parts
+
+    def _dir_size(self, dpath: str) -> int:
+        total = 0
+        for root, _dirs, files in os.walk(dpath):
+            for fn in files:
+                fp = os.path.join(root, fn)
+                if not os.path.islink(fp):
+                    try:
+                        total += os.path.getsize(fp)
+                    except OSError:
+                        pass
+        return total
+
+    def execute(self, really_delete: bool, use_sudo: bool = False) -> Generator[Tuple[int, str, str], None, None]:
+        if not os.path.isdir(self.profile_dir):
+            return
+
+        # 1. Archivos de cookies, sesiones y credenciales en nube
+        for rel in self.LOGOUT_FILES:
+            fp = os.path.join(self.profile_dir, rel)
+            if os.path.exists(fp) and not self._has_bitwarden(fp):
+                try:
+                    sz = os.path.getsize(fp)
+                except OSError:
+                    sz = 0
+                if not really_delete:
+                    yield (sz, fp, "PREVIEW")
+                else:
+                    try:
+                        os.unlink(fp)
+                        yield (sz, fp, "DELETED")
+                    except OSError as exc:
+                        yield (0, fp, f"ERROR: {exc}")
+
+        # 2. Directorios de sesiones, cuentas GAIA, GCM y Sync Data (sin tocar Bitwarden)
+        for rel_dir in self.LOGOUT_DIRS:
+            dp = os.path.join(self.profile_dir, rel_dir)
+            if not os.path.isdir(dp):
+                continue
+            for entry in os.listdir(dp):
+                child = os.path.join(dp, entry)
+                if self._has_bitwarden(child) or is_path_strictly_protected(child) and BITWARDEN_EXTENSION_ID in child:
+                    yield (0, child, "PROTECTED")
+                    continue
+                if os.path.islink(child):
+                    continue
+                try:
+                    sz = self._dir_size(child) if os.path.isdir(child) else os.path.getsize(child)
+                except OSError:
+                    sz = 0
+                if not really_delete:
+                    yield (sz, child, "PREVIEW")
+                else:
+                    try:
+                        if os.path.isdir(child):
+                            shutil.rmtree(child)
+                        else:
+                            os.unlink(child)
+                        yield (sz, child, "DELETED")
+                    except OSError as exc:
+                        yield (0, child, f"ERROR: {exc}")
+
+        # 3. Purgar tabla token_service en Web Data (preserva autofill/credit_cards)
+        web_data = os.path.join(self.profile_dir, "Web Data")
+        if os.path.isfile(web_data):
+            if not really_delete:
+                try:
+                    conn = sqlite3.connect(f"file:{web_data}?mode=ro", uri=True)
+                    cur = conn.cursor()
+                    cur.execute("SELECT count(*) FROM token_service;")
+                    cnt = cur.fetchone()[0]
+                    conn.close()
+                    if cnt > 0:
+                        yield (cnt * 256, f"{web_data} (token_service: {cnt})", "PREVIEW")
+                except sqlite3.Error:
+                    pass
+            else:
+                try:
+                    conn = sqlite3.connect(web_data, timeout=5.0, isolation_level=None)
+                    try:
+                        conn.execute("PRAGMA busy_timeout = 5000;")
+                        existing_tables = {
+                            r[0]
+                            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                        }
+                        target_tables = [
+                            t for t in ("token_service", "autofill_sync_metadata", "autofill_model_type_state")
+                            if t in existing_tables
+                        ]
+                        if target_tables:
+                            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                            for tbl in target_tables:
+                                conn.execute(f"DELETE FROM {tbl};")
+                            conn.execute("VACUUM;")
+                            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+                            yield (1024, f"{web_data} ({', '.join(target_tables)})", "VACUUMED")
+                    finally:
+                        conn.close()
+                except sqlite3.Error as exc:
+                    yield (0, web_data, f"ERROR: {exc}")
+
+        # 4. Sanitizar account_info y google.services en Preferences solo si NO están protegidos por HMAC en Secure Preferences
+        pref_path = os.path.join(self.profile_dir, "Preferences")
+        sec_pref_path = os.path.join(self.profile_dir, "Secure Preferences")
+        if os.path.isfile(pref_path):
+            protected_roots: Set[str] = set()
+            can_edit_prefs = True
+            if os.path.isfile(sec_pref_path):
+                try:
+                    with open(sec_pref_path, "r", encoding="utf-8", errors="ignore") as sf:
+                        sec_data = json.load(sf)
+                    macs = sec_data.get("protection", {}).get("macs", {})
+                    if isinstance(macs, dict):
+                        protected_roots = set(macs.keys())
+                except Exception:
+                    can_edit_prefs = False
+            if can_edit_prefs:
+                try:
+                    with open(pref_path, "r", encoding="utf-8", errors="ignore") as f:
+                        pdata = json.load(f)
+                    changed = False
+                    if "account_info" not in protected_roots and isinstance(pdata.get("account_info"), list) and pdata["account_info"]:
+                        pdata["account_info"] = []
+                        changed = True
+                    if "google" not in protected_roots and isinstance(pdata.get("google"), dict) and "services" in pdata["google"]:
+                        gserv = pdata["google"]["services"]
+                        if isinstance(gserv, dict):
+                            for k in ("account_id", "username", "signin_scoped_device_id", "signin"):
+                                if k in gserv:
+                                    del gserv[k]
+                                    changed = True
+                    if changed:
+                        fd, tmp_pref = tempfile.mkstemp(prefix=".prefs_", suffix=".tmp", dir=self.profile_dir)
+                        try:
+                            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                                json.dump(pdata, f, separators=(",", ":"))
+                                f.flush()
+                                os.fsync(f.fileno())
+                            os.chmod(tmp_pref, 0o600)
+                            os.replace(tmp_pref, pref_path)
+                        finally:
+                            if os.path.exists(tmp_pref):
+                                try:
+                                    os.unlink(tmp_pref)
+                                except OSError:
+                                    pass
+                        yield (512, f"{pref_path} (account_info)", "DELETED")
+                except Exception as exc:
+                    yield (0, pref_path, f"ERROR: {exc}")
+
+        # 5. Sanitizar caché GAIA del perfil en Local State (preservando os_crypt y otros perfiles)
+        user_data_dir = os.path.dirname(self.profile_dir)
+        prof_folder = os.path.basename(self.profile_dir)
+        local_state_path = os.path.join(user_data_dir, "Local State")
+        if os.path.isfile(local_state_path):
+            try:
+                with open(local_state_path, "r", encoding="utf-8", errors="ignore") as f:
+                    ls_data = json.load(f)
+                info_cache = ls_data.get("profile", {}).get("info_cache", {})
+                meta = info_cache.get(prof_folder) if isinstance(info_cache, dict) else None
+                if isinstance(meta, dict):
+                    ls_changed = False
+                    for gk in self.GAIA_CACHE_KEYS:
+                        if gk in meta:
+                            del meta[gk]
+                            ls_changed = True
+                    if ls_changed:
+                        if not really_delete:
+                            yield (256, f"{local_state_path} ({prof_folder})", "PREVIEW")
+                        else:
+                            fd, tmp_ls = tempfile.mkstemp(prefix=".localstate_", suffix=".tmp", dir=user_data_dir)
+                            try:
+                                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                                    json.dump(ls_data, f, separators=(",", ":"))
+                                    f.flush()
+                                    os.fsync(f.fileno())
+                                os.chmod(tmp_ls, 0o600)
+                                os.replace(tmp_ls, local_state_path)
+                            finally:
+                                if os.path.exists(tmp_ls):
+                                    try:
+                                        os.unlink(tmp_ls)
+                                    except OSError:
+                                        pass
+                            yield (256, f"{local_state_path} ({prof_folder})", "DELETED")
+            except Exception as exc:
+                yield (0, local_state_path, f"ERROR: {exc}")
+
+
 class ScriptRunnerWorker(CancellableThread):
     """Ejecuta un script bash y emite su salida línea por línea en tiempo real a la consola."""
     sig_line = pyqtSignal(str, str)
@@ -875,6 +1113,88 @@ def build_chromium_cleaner_category(
             default_checked=True
         ))
 
+        # 2.5 Todo el Historial del Perfil (incluyendo WAL/SHM, sin tocar cookies, logins ni plugins)
+        history_actions = [
+            ActionDelete(os.path.join(cp, "History"), "file", "Historial de navegación"),
+            ActionDelete(os.path.join(cp, "History-journal"), "file", "Journal de historial"),
+            ActionDelete(os.path.join(cp, "History-wal"), "file", "WAL de historial"),
+            ActionDelete(os.path.join(cp, "History-shm"), "file", "SHM de historial"),
+            ActionDelete(os.path.join(cp, "Visited Links"), "file", "Enlaces visitados"),
+            ActionDelete(os.path.join(cp, "Top Sites"), "file", "Sitios más visitados"),
+            ActionDelete(os.path.join(cp, "Top Sites-journal"), "file", "Journal de sitios más visitados"),
+            ActionDelete(os.path.join(cp, "Top Sites-wal"), "file", "WAL de sitios más visitados"),
+            ActionDelete(os.path.join(cp, "Top Sites-shm"), "file", "SHM de sitios más visitados"),
+            ActionDelete(os.path.join(cp, "Shortcuts"), "file", "Atajos de barra de direcciones"),
+            ActionDelete(os.path.join(cp, "Shortcuts-journal"), "file", "Journal de atajos"),
+            ActionDelete(os.path.join(cp, "Shortcuts-wal"), "file", "WAL de atajos"),
+            ActionDelete(os.path.join(cp, "Shortcuts-shm"), "file", "SHM de atajos"),
+            ActionDelete(os.path.join(cp, "Network Action Predictor"), "file", "Predictor de URLs"),
+            ActionDelete(os.path.join(cp, "Network Action Predictor-journal"), "file", "Journal de predictor"),
+            ActionDelete(os.path.join(cp, "Media History"), "file", "Historial multimedia"),
+            ActionDelete(os.path.join(cp, "Media History-journal"), "file", "Journal multimedia"),
+            ActionDelete(os.path.join(cp, "DIPS"), "file", "DIPS"),
+            ActionDelete(os.path.join(cp, "DIPS-journal"), "file", "DIPS journal"),
+            ActionDelete(os.path.join(cp, "DIPS-wal"), "file", "DIPS WAL"),
+            ActionDelete(os.path.join(cp, "DIPS-shm"), "file", "DIPS SHM"),
+            ActionDelete(os.path.join(cp, "History Provider Cache"), "file", "History Provider Cache"),
+            ActionDelete(os.path.join(cp, "Favicons"), "file", "Favicons"),
+            ActionDelete(os.path.join(cp, "Favicons-journal"), "file", "Favicons journal"),
+            ActionDelete(os.path.join(cp, "Favicons-wal"), "file", "Favicons WAL"),
+            ActionDelete(os.path.join(cp, "Favicons-shm"), "file", "Favicons SHM"),
+            ActionDelete(os.path.join(cp, "Sessions_Encrypted"), "walk.all", "Sesiones cifradas (Chrome 158+)"),
+        ]
+        cat.add_option(CleanerOption(
+            opt_id=f"{cat_id}__{fn}__history",
+            label=f"📜 Todo el Historial — [{dn}]",
+            description=(
+                f"Elimina el historial de navegación (incluyendo SQLite WAL/SHM), enlaces visitados y sitios frecuentes en {dn}. "
+                f"Conserva intactas cookies, sesiones iniciadas, autocompletado y plugins."
+            ),
+            actions=history_actions,
+            default_checked=False,
+            is_warning=True,
+            warning_msg="Se borrará el historial de navegación de este perfil (cierra el navegador antes)."
+        ))
+
+        # 2.5b Logout Google & Sesiones Activas (Cookies, Sessions, token_service, account_info)
+        cat.add_option(CleanerOption(
+            opt_id=f"{cat_id}__{fn}__google_logout",
+            label=f"🔓 Logout Google & Sesiones — [{dn}]",
+            description=(
+                f"Cierra sesión de cuentas Google y sitios web en {dn} purgando Cookies, Sessions, Accounts, "
+                f"Sync Data, token_service (Web Data) y account_info (Preferences). Bitwarden, Bookmarks y autofill siguen 100% blindados."
+            ),
+            actions=[ActionChromeLogout(cp, f"Logout Google ({dn})")],
+            default_checked=False,
+            is_warning=True,
+            warning_msg="Cerrará la sesión de Google y sitios web en este perfil (Bitwarden y Bookmarks intactos)."
+        ))
+
+        # 2.6 Caché de Plugins (excepto Bitwarden y datos de sesión de extensiones)
+        plugin_cache_actions = [
+            ActionDelete(os.path.join(cp, "Pepper Data"), "walk.all", "Pepper Data de plugins"),
+            ActionDelete(os.path.join(cp, "File System", "Plugins"), "walk.all", "File System de plugins"),
+        ]
+        if not sw_skipped:
+            plugin_cache_actions.append(
+                ActionDelete(os.path.join(cp, "Service Worker", "ScriptCache"), "walk.all", "ScriptCache de plugins")
+            )
+        plugin_desc = (
+            f"Limpia cachés temporales de plugins en {dn}. Bitwarden, extensiones instaladas y sus datos de sesión/2FA "
+            f"permanecen 100% blindados."
+        )
+        if sw_skipped:
+            plugin_desc += " (ScriptCache omitido por presencia de Bitwarden)."
+        cat.add_option(CleanerOption(
+            opt_id=f"{cat_id}__{fn}__plugin_cache",
+            label=f"🧩 Caché de Plugins (excepto Bitwarden) — [{dn}]",
+            description=plugin_desc,
+            actions=plugin_cache_actions,
+            default_checked=False,
+            is_warning=True,
+            warning_msg="Limpia solo cachés temporales de plugins; Bitwarden y sesiones 2FA siguen protegidos."
+        ))
+
     return cat
 
 
@@ -1044,15 +1364,63 @@ class CleanerWorker(CancellableThread):
     sig_stats = pyqtSignal(int, int, int, int) # (bytes_freed, files_processed, errors, protected_count)
     sig_finished = pyqtSignal(dict)         # resumen final
 
-    def __init__(self, selected_options: List[CleanerOption], really_delete: bool, use_sudo: bool = False, parent=None):
+    def __init__(
+        self,
+        selected_options: List[CleanerOption],
+        really_delete: bool,
+        use_sudo: bool = False,
+        auto_close_browsers: bool = False,
+        parent=None,
+    ):
         super().__init__(parent)
         self.selected_options = selected_options
         self.really_delete = really_delete
         self.use_sudo = use_sudo
+        self.auto_close_browsers = auto_close_browsers
         self.total_bytes = 0
         self.total_files = 0
         self.total_errors = 0
         self.total_protected = 0
+
+    _BROWSER_BINARIES = {
+        "chrome": frozenset({"chrome", "google-chrome", "google-chrome-stable"}),
+        "brave": frozenset({"brave", "brave-browser", "brave-browser-stable"}),
+    }
+    _BROWSER_CONFIG_DIRS = {
+        "chrome": os.path.expanduser("~/.config/google-chrome"),
+        "brave": os.path.expanduser("~/.config/BraveSoftware/Brave-Browser"),
+    }
+
+    def _target_browsers(self) -> Set[str]:
+        targets: Set[str] = set()
+        for opt in self.selected_options:
+            if opt.opt_id.startswith("google_chrome__"):
+                targets.add("chrome")
+            elif opt.opt_id.startswith("brave_browser__"):
+                targets.add("brave")
+        return targets
+
+    def _find_running_browsers(self, target_browsers: Optional[Set[str]] = None) -> Dict[str, List[psutil.Process]]:
+        targets = target_browsers if target_browsers is not None else {"chrome", "brave"}
+        found: Dict[str, List[psutil.Process]] = {b: [] for b in targets}
+        if not targets:
+            return found
+        my_uid = os.getuid()
+        for proc in psutil.process_iter(["name", "exe", "uids"]):
+            try:
+                uids = proc.info.get("uids")
+                if uids is not None and uids.real != my_uid:
+                    continue
+                exe_name = os.path.basename(proc.info.get("exe") or "").lower().removesuffix(" (deleted)")
+                proc_name = (proc.info.get("name") or "").lower()
+                for b_key in targets:
+                    bins = self._BROWSER_BINARIES[b_key]
+                    if exe_name in bins or proc_name in bins:
+                        found[b_key].append(proc)
+                        break
+            except Exception:
+                pass
+        return found
 
     def run(self):
         mode_str = "LIMPIEZA REAL" if self.really_delete else "VISTA PREVIA / DRY-RUN"
@@ -1064,25 +1432,65 @@ class CleanerWorker(CancellableThread):
         total_actions = sum(len(opt.actions) for opt in self.selected_options)
         current_action_idx = 0
 
-        # Verificar si hay navegadores vivos antes de limpiar
+        # Verificar o cerrar únicamente los navegadores marcados antes de limpiar
+        blocked_browsers: Set[str] = set()
         if self.really_delete:
-            running_browsers = []
-            for proc in psutil.process_iter(["name", "username"]):
-                try:
-                    if proc.info["username"] == CURRENT_USER:
-                        pname = (proc.info["name"] or "").lower()
-                        if "chrome" in pname or "brave" in pname:
-                            running_browsers.append(pname)
-                except Exception:
-                    pass
-            if running_browsers:
-                unique_b = list(set(running_browsers))
-                self.sig_log.emit(
-                    f"⚠️ Advertencia: Detectados procesos activos de navegador ({', '.join(unique_b)}). "
-                    "Los archivos bloqueados en uso serán omitidos de forma segura.", "warning"
-                )
+            targets = self._target_browsers()
+            running_by_browser = self._find_running_browsers(targets)
+            active_browsers = [b for b, procs in running_by_browser.items() if procs]
+            if active_browsers:
+                if self.auto_close_browsers:
+                    self.sig_log.emit(
+                        f"🔄 Cerrando navegadores objetivo ({', '.join(sorted(active_browsers))}) antes de limpiar SQLite/WAL...",
+                        "warning",
+                    )
+                    for b_key in active_browsers:
+                        procs = running_by_browser[b_key]
+                        for p in procs:
+                            try:
+                                p.terminate()
+                            except Exception:
+                                pass
+                        _gone, alive = psutil.wait_procs(procs, timeout=6.0)
+                        if alive:
+                            for p in alive:
+                                try:
+                                    p.kill()
+                                except Exception:
+                                    pass
+                            _gone2, still_alive = psutil.wait_procs(alive, timeout=3.0)
+                        else:
+                            still_alive = []
+
+                        if still_alive:
+                            blocked_browsers.add(b_key)
+                            self.total_errors += 1
+                            self.sig_log.emit(
+                                f"❌ {b_key} no cerró tras SIGKILL ({len(still_alive)} proc); se omite para evitar corrupción SQLite.",
+                                "error",
+                            )
+                        else:
+                            cfg_dir = self._BROWSER_CONFIG_DIRS.get(b_key)
+                            if cfg_dir and os.path.isdir(cfg_dir):
+                                for lock_name in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+                                    lp = os.path.join(cfg_dir, lock_name)
+                                    if os.path.lexists(lp):
+                                        try:
+                                            os.unlink(lp)
+                                        except OSError:
+                                            pass
+                            self.sig_log.emit(f"🟢 {b_key} cerrado de forma determinista.", "success")
+                else:
+                    self.sig_log.emit(
+                        f"⚠️ Advertencia: Procesos activos ({', '.join(sorted(active_browsers))}). "
+                        "Los archivos bloqueados en uso serán omitidos de forma segura.", "warning"
+                    )
 
         for opt in self.selected_options:
+            if opt.opt_id.startswith("google_chrome__") and "chrome" in blocked_browsers:
+                continue
+            if opt.opt_id.startswith("brave_browser__") and "brave" in blocked_browsers:
+                continue
             if self.is_cancelled():
                 self.sig_log.emit("⏹️ Operación cancelada por el usuario.", "warning")
                 break
@@ -1157,6 +1565,64 @@ class CleanerWorker(CancellableThread):
         self.sig_finished.emit(summary)
 
 
+class CheckableHeaderView(QHeaderView):
+    """Cabecera de tabla con checkbox visual en columnas seleccionables para marcar/desmarcar todo."""
+    checkClicked = pyqtSignal(int)
+
+    def __init__(self, checkable_cols: Set[int], parent=None):
+        super().__init__(Qt.Orientation.Horizontal, parent)
+        self.checkable_cols = set(checkable_cols)
+        self.col_states: Dict[int, Qt.CheckState] = {c: Qt.CheckState.Unchecked for c in self.checkable_cols}
+        self.setSectionsClickable(True)
+
+    def set_column_state(self, col: int, state: Qt.CheckState) -> None:
+        if col in self.checkable_cols and self.col_states.get(col) != state:
+            self.col_states[col] = state
+            self.viewport().update()
+
+    def checkbox_rect(self, logicalIndex: int) -> QRect:
+        if logicalIndex not in self.checkable_cols:
+            return QRect()
+        x = self.sectionViewportPosition(logicalIndex)
+        box_sz = 14
+        return QRect(x + 6, (self.height() - box_sz) // 2, box_sz, box_sz)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+            col = self.logicalIndexAt(pos)
+            if col in self.checkable_cols and self.checkbox_rect(col).adjusted(-4, -6, 6, 6).contains(pos):
+                self.checkClicked.emit(col)
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def sectionSizeFromContents(self, logicalIndex: int) -> QSize:
+        sz = super().sectionSizeFromContents(logicalIndex)
+        if logicalIndex in self.checkable_cols:
+            sz.setWidth(sz.width() + 24)
+        return sz
+
+    def paintSection(self, painter, rect, logicalIndex: int) -> None:
+        painter.save()
+        super().paintSection(painter, rect, logicalIndex)
+        painter.restore()
+        if logicalIndex not in self.checkable_cols:
+            return
+        opt = QStyleOptionButton()
+        box_sz = 14
+        opt.rect = QRect(rect.left() + 6, rect.center().y() - box_sz // 2, box_sz, box_sz)
+        opt.state = QStyle.StateFlag.State_Enabled
+        st = self.col_states.get(logicalIndex, Qt.CheckState.Unchecked)
+        if st == Qt.CheckState.Checked:
+            opt.state |= QStyle.StateFlag.State_On
+        elif st == Qt.CheckState.PartiallyChecked:
+            opt.state |= QStyle.StateFlag.State_NoChange
+        else:
+            opt.state |= QStyle.StateFlag.State_Off
+        self.style().drawPrimitive(QStyle.PrimitiveElement.PE_IndicatorCheckBox, opt, painter)
+
+
 # ── 7. WIDGET PRINCIPAL DE LA PESTAÑA (TAB CLEANER) ───────────────────────────
 class TabCleaner(QWidget):
     """
@@ -1168,8 +1634,23 @@ class TabCleaner(QWidget):
         self.categories: List[CleanerCategory] = []
         self.worker: Optional[CleanerWorker] = None
         self.script_worker: Optional[ScriptRunnerWorker] = None
+        self._syncing_header = False
+        self._proc_poll_timer = QTimer(self)
+        self._proc_poll_timer.setInterval(4500)
+        self._proc_poll_timer.timeout.connect(self._refresh_browser_proc_badge)
         self.init_categories()
         self.init_ui()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._refresh_browser_proc_badge()
+        if not self._proc_poll_timer.isActive():
+            self._proc_poll_timer.start()
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if self._proc_poll_timer.isActive():
+            self._proc_poll_timer.stop()
 
     def init_categories(self):
         """Inicializa los limpiadores descubriendo perfiles de Chrome, Brave y Sistema."""
@@ -1208,7 +1689,8 @@ class TabCleaner(QWidget):
 
         # ── CABECERA SUPERIOR & SHIELD DE PROTECCIÓN ──────────────────────────
         header_frame = QFrame()
-        header_frame.setStyleSheet(f"background-color: {COLOR_BG_CARD}; border: 1px solid {COLOR_BORDER}; border-radius: 8px; padding: 12px;")
+        header_frame.setObjectName("CleanerHeader")
+        header_frame.setStyleSheet(f"QFrame#CleanerHeader {{ background-color: {COLOR_BG_CARD}; border: 1px solid {COLOR_BORDER}; border-radius: 8px; padding: 10px; }}")
         header_lay = QHBoxLayout(header_frame)
         header_lay.setContentsMargins(12, 8, 12, 8)
 
@@ -1216,24 +1698,25 @@ class TabCleaner(QWidget):
         title_box.setSpacing(3)
         lbl_title = QLabel("🧹 SRE BleachBit Cleaner & Multi-Profile Optimizer")
         lbl_title.setFont(QFont("Inter", 13, QFont.Weight.Bold))
-        lbl_title.setStyleSheet(f"color: {COLOR_PRIMARY_CYAN};")
+        lbl_title.setStyleSheet(f"color: {COLOR_TEXT_MAIN}; border: none;")
 
         lbl_desc = QLabel("Motor de limpieza profunda modular. Soporta todos los perfiles independientes de Google Chrome y Brave.")
         lbl_desc.setFont(QFont("Inter", 8))
-        lbl_desc.setStyleSheet(f"color: {COLOR_TEXT_MUTED};")
+        lbl_desc.setStyleSheet(f"color: {COLOR_TEXT_MUTED}; border: none;")
+        lbl_desc.setWordWrap(True)
         title_box.addWidget(lbl_title)
         title_box.addWidget(lbl_desc)
-        header_lay.addLayout(title_box)
-        header_lay.addStretch()
+        header_lay.addLayout(title_box, stretch=1)
 
         # Shield Badge Inmutable
         shield_badge = QFrame()
-        shield_badge.setStyleSheet("background-color: rgba(16, 185, 129, 0.15); border: 1px solid #10B981; border-radius: 6px; padding: 6px 12px;")
+        shield_badge.setObjectName("ShieldBadge")
+        shield_badge.setStyleSheet("QFrame#ShieldBadge { background-color: rgba(76, 168, 122, 0.14); border: 1px solid rgba(76, 168, 122, 0.35); border-radius: 6px; padding: 4px 10px; }")
         shield_lay = QHBoxLayout(shield_badge)
         shield_lay.setContentsMargins(6, 4, 6, 4)
-        lbl_shield = QLabel("🛡️ Bitwarden & Extensiones: Allowlist Activa")
+        lbl_shield = QLabel("🛡️ Bitwarden & Extensiones: Protegidos")
         lbl_shield.setFont(QFont("Inter", 8, QFont.Weight.Bold))
-        lbl_shield.setStyleSheet("color: #10B981;")
+        lbl_shield.setStyleSheet(f"color: {COLOR_SUCCESS}; border: none;")
         shield_lay.addWidget(lbl_shield)
         header_lay.addWidget(shield_badge)
 
@@ -1256,7 +1739,7 @@ class TabCleaner(QWidget):
 
         # ── SPLITTER PRINCIPAL: ÁRBOL BLEACHBIT + CONSOLA ─────────────────────
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setStyleSheet("QSplitter::handle { background-color: #1E3A5F; width: 2px; }")
+        splitter.setStyleSheet(f"QSplitter::handle {{ background-color: {COLOR_BORDER}; width: 2px; }}")
 
         # PANEL IZQUIERDO: Árbol de Opciones
         left_widget = QWidget()
@@ -1264,8 +1747,8 @@ class TabCleaner(QWidget):
         left_lay.setContentsMargins(0, 0, 8, 0)
         left_lay.setSpacing(8)
 
-        # Barra de búsqueda y presets rápidos
-        preset_lay = QHBoxLayout()
+        # Barra de búsqueda y presets rápidos (FlowLayout responsivo)
+        preset_lay = FlowLayout(h_spacing=6, v_spacing=6)
         self.btn_select_all = QPushButton("✅ Todo")
         self.btn_select_all.setFont(QFont("Inter", 8, QFont.Weight.Bold))
         self.btn_select_all.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1276,17 +1759,129 @@ class TabCleaner(QWidget):
         self.btn_select_safe.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_select_safe.clicked.connect(self.select_safe_presets)
 
-        self.btn_select_none = QPushButton("❌ Deseleccionar")
+        self.btn_select_history = QPushButton("📜 Solo Historial")
+        self.btn_select_history.setFont(QFont("Inter", 8, QFont.Weight.Bold))
+        self.btn_select_history.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_select_history.setToolTip(
+            "Selecciona únicamente el historial (+WAL/SHM) de todos los perfiles (Chrome y Brave), "
+            "sin tocar cookies, logins, autocompletado ni plugins."
+        )
+        self.btn_select_history.clicked.connect(self.select_history_presets)
+
+        self.btn_select_logout = QPushButton("🔓 Logout Google")
+        self.btn_select_logout.setFont(QFont("Inter", 8, QFont.Weight.Bold))
+        self.btn_select_logout.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_select_logout.setToolTip(
+            "Selecciona Historial + Logout Google/Sesiones en todos los perfiles (Bitwarden y Bookmarks blindados)."
+        )
+        self.btn_select_logout.clicked.connect(self.select_logout_presets)
+
+        self.btn_select_none = QPushButton("❌ Nada")
         self.btn_select_none.setFont(QFont("Inter", 8, QFont.Weight.Bold))
         self.btn_select_none.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_select_none.clicked.connect(lambda: self.set_all_checked(False))
 
         preset_lay.addWidget(self.btn_select_all)
         preset_lay.addWidget(self.btn_select_safe)
+        preset_lay.addWidget(self.btn_select_history)
+        preset_lay.addWidget(self.btn_select_logout)
         preset_lay.addWidget(self.btn_select_none)
         left_lay.addLayout(preset_lay)
 
-        # QTreeWidget con checkboxes al estilo BleachBit
+        # Barra de estado de navegadores + auto-cierre seguro
+        browser_bar = FlowLayout(h_spacing=8, v_spacing=6)
+        self.lbl_browser_proc = QLabel("🟢 Chrome/Brave: Listos")
+        self.lbl_browser_proc.setFont(QFont("Inter", 8, QFont.Weight.Bold))
+        self.lbl_browser_proc.setStyleSheet(
+            "color: #10B981; background-color: rgba(16, 185, 129, 0.12); "
+            "border: 1px solid #10B981; border-radius: 4px; padding: 3px 8px;"
+        )
+        self.chk_auto_close = QCheckBox("🔄 Cerrar Chrome/Brave antes de limpiar")
+        self.chk_auto_close.setChecked(True)
+        self.chk_auto_close.setFont(QFont("Inter", 8, QFont.Weight.Bold))
+        self.chk_auto_close.setStyleSheet(f"color: {COLOR_TEXT_MAIN};")
+        self.chk_auto_close.setToolTip(
+            "Envía SIGTERM a los procesos de Chrome/Brave antes de limpiar SQLite/WAL/Cookies para evitar bloqueos."
+        )
+        browser_bar.addWidget(self.lbl_browser_proc)
+        browser_bar.addWidget(self.chk_auto_close)
+        browser_bar.addStretch()
+        left_lay.addLayout(browser_bar)
+
+        # Sub-pestañas en panel izquierdo: Matriz Perfiles (limpia) | Árbol Completo & Sistema
+        self.left_tabs = QTabWidget()
+        self.left_tabs.setStyleSheet(f"""
+            QTabWidget::pane {{ border: 1px solid {COLOR_BORDER}; border-radius: 6px; background-color: {COLOR_BG_CARD}; }}
+            QTabBar::tab {{ background: {COLOR_BG_DARK}; color: {COLOR_TEXT_MUTED}; padding: 6px 12px; border: 1px solid {COLOR_BORDER}; border-bottom: none; border-top-left-radius: 5px; border-top-right-radius: 5px; }}
+            QTabBar::tab:selected {{ background: {COLOR_BG_CARD}; color: {COLOR_PRIMARY_CYAN}; font-weight: bold; }}
+        """)
+
+        # Tab A: Matriz compacta de perfiles (15 Chrome + Brave)
+        matrix_tab = QWidget()
+        matrix_lay = QVBoxLayout(matrix_tab)
+        matrix_lay.setContentsMargins(8, 8, 8, 8)
+        matrix_lay.setSpacing(6)
+
+        self.txt_profile_filter = QLineEdit()
+        self.txt_profile_filter.setPlaceholderText("🔍 Filtrar perfil (ej. Default, Profile 10, wattsaver)...")
+        self.txt_profile_filter.setStyleSheet(
+            f"background-color: {COLOR_BG_DARK}; border: 1px solid {COLOR_BORDER}; "
+            f"border-radius: 4px; padding: 4px 8px; color: {COLOR_TEXT_MAIN};"
+        )
+        self.txt_profile_filter.textChanged.connect(self._filter_browser_matrix)
+        matrix_lay.addWidget(self.txt_profile_filter)
+
+        self.browser_table = QTableWidget(0, 5)
+        self.browser_header = CheckableHeaderView({1, 2, 3, 4}, self.browser_table)
+        self.browser_table.setHorizontalHeader(self.browser_header)
+        self.browser_table.setHorizontalHeaderLabels(["Perfil", "  Caché", "  Historial", "  Logout", "  Plugins"])
+        self.browser_table.verticalHeader().setVisible(False)
+        self.browser_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.browser_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.browser_table.setAlternatingRowColors(True)
+        self.browser_table.setShowGrid(False)
+        self.browser_table.setStyleSheet(f"""
+            QTableWidget {{
+                background-color: {COLOR_BG_CARD};
+                alternate-background-color: #1A1F26;
+                border: 1px solid {COLOR_BORDER};
+                border-radius: 6px;
+                color: {COLOR_TEXT_MAIN};
+            }}
+            QTableWidget::item {{
+                border-bottom: 1px solid #1E242E;
+            }}
+            QHeaderView::section {{
+                background-color: #14181E;
+                color: {COLOR_TEXT_MUTED};
+                font-weight: 600;
+                padding: 6px 8px;
+                border: none;
+                border-bottom: 1px solid {COLOR_BORDER};
+            }}
+        """)
+        hdr = self.browser_header
+        hdr.setMinimumSectionSize(56)
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col in (1, 2, 3, 4):
+            hdr.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.checkClicked.connect(self._on_matrix_header_clicked)
+        self.browser_table.itemChanged.connect(self._on_matrix_item_changed)
+        matrix_lay.addWidget(self.browser_table)
+
+        lbl_hdr_hint = QLabel("💡 Haz clic en una cabecera (Caché, Historial, Logout Google, Plugins) para marcar/desmarcar todos los perfiles.")
+        lbl_hdr_hint.setFont(QFont("Inter", 7))
+        lbl_hdr_hint.setStyleSheet(f"color: {COLOR_TEXT_MUTED};")
+        lbl_hdr_hint.setWordWrap(True)
+        matrix_lay.addWidget(lbl_hdr_hint)
+        self.left_tabs.addTab(matrix_tab, "🌐 Perfiles (Matriz)")
+
+        # Tab B: QTreeWidget completo (Sistema Linux + detalle granular)
+        tree_tab = QWidget()
+        tree_lay = QVBoxLayout(tree_tab)
+        tree_lay.setContentsMargins(6, 6, 6, 6)
+        tree_lay.setSpacing(6)
+
         self.tree = QTreeWidget()
         self.tree.setHeaderHidden(True)
         self.tree.setStyleSheet(f"""
@@ -1312,7 +1907,7 @@ class TabCleaner(QWidget):
         self.tree.itemChanged.connect(self.on_tree_item_changed)
         self.tree.itemClicked.connect(self.on_tree_item_clicked)
         self.populate_tree()
-        left_lay.addWidget(self.tree)
+        tree_lay.addWidget(self.tree)
 
         # Tarjeta de Descripción Contextual
         self.desc_card = QFrame()
@@ -1329,7 +1924,13 @@ class TabCleaner(QWidget):
         self.lbl_opt_detail.setWordWrap(True)
         desc_lay.addWidget(self.lbl_opt_title)
         desc_lay.addWidget(self.lbl_opt_detail)
-        left_lay.addWidget(self.desc_card)
+        tree_lay.addWidget(self.desc_card)
+
+        self.left_tabs.addTab(tree_tab, "🐧 Sistema & Árbol Completo")
+        left_lay.addWidget(self.left_tabs)
+
+        self.populate_browser_matrix()
+        self._refresh_browser_proc_badge()
 
         splitter.addWidget(left_widget)
 
@@ -1372,8 +1973,7 @@ class TabCleaner(QWidget):
         right_lay.addWidget(self.progress_bar)
 
         # Barra de Sudo y Acciones Rápidas
-        sudo_bar = QHBoxLayout()
-        sudo_bar.setSpacing(10)
+        sudo_bar = FlowLayout(h_spacing=8, v_spacing=6)
 
         self.chk_sudo = QCheckBox("🔑 Modo Privilegiado (sudo)")
         self.chk_sudo.setFont(QFont("Inter", 8, QFont.Weight.Bold))
@@ -1425,68 +2025,72 @@ class TabCleaner(QWidget):
         sudo_bar.addStretch()
         sudo_bar.addWidget(self.btn_run_script)
         right_lay.addLayout(sudo_bar)
+        self.sync_sudo_status_from_system()
 
         # Botonera de Control Inferior
-        btn_bar = QHBoxLayout()
-        btn_bar.setSpacing(10)
+        btn_bar = FlowLayout(h_spacing=8, v_spacing=6)
 
-        self.btn_preview = QPushButton("🔍 1. Vista Previa / Analizar (Dry-Run)")
-        self.btn_preview.setFixedHeight(42)
+        self.btn_preview = QPushButton("🔍 Vista Previa")
+        self.btn_preview.setFixedHeight(38)
         self.btn_preview.setFont(QFont("Inter", 9, QFont.Weight.Bold))
         self.btn_preview.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_preview.setStyleSheet(f"""
             QPushButton {{
                 background-color: {COLOR_BG_CARD};
-                border: 1px solid {COLOR_PRIMARY_CYAN};
-                color: {COLOR_PRIMARY_CYAN};
+                border: 1px solid {COLOR_BORDER};
+                color: {COLOR_TEXT_MAIN};
                 border-radius: 6px;
-                padding: 0 16px;
+                padding: 0 12px;
             }}
             QPushButton:hover {{
-                background-color: rgba(0, 245, 212, 0.15);
+                background-color: {COLOR_BG_ACTIVE};
+                border-color: {COLOR_PRIMARY_CYAN};
             }}
         """)
         self.btn_preview.clicked.connect(self.run_preview)
 
-        self.btn_clean = QPushButton("🧹 2. Ejecutar Limpieza Real")
-        self.btn_clean.setFixedHeight(42)
+        self.btn_clean = QPushButton("🧹 Ejecutar Limpieza")
+        self.btn_clean.setObjectName("PrimaryBtn")
+        self.btn_clean.setFixedHeight(38)
         self.btn_clean.setFont(QFont("Inter", 9, QFont.Weight.Bold))
         self.btn_clean.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_clean.setStyleSheet(f"""
-            QPushButton {{
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #00F5D4, stop:1 #00BBF9);
-                border: none;
-                color: #050911;
+        self.btn_clean.setStyleSheet("""
+            QPushButton {
+                background-color: #1D7270;
+                border: 1px solid #268986;
+                color: #F4F7F9;
                 border-radius: 6px;
-                padding: 0 20px;
-                font-weight: bold;
-            }}
-            QPushButton:hover {{
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #20FFE0, stop:1 #38BDF8);
-            }}
+                padding: 0 14px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background-color: #217E7B;
+                border-color: #2E9B97;
+                color: #FFFFFF;
+            }
         """)
         self.btn_clean.clicked.connect(self.run_clean)
 
         self.btn_cancel = QPushButton("⏹️ Cancelar")
-        self.btn_cancel.setFixedHeight(42)
+        self.btn_cancel.setFixedHeight(38)
         self.btn_cancel.setFont(QFont("Inter", 9, QFont.Weight.Bold))
         self.btn_cancel.setEnabled(False)
         self.btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_cancel.setStyleSheet(f"""
             QPushButton {{
-                background-color: rgba(239, 68, 68, 0.15);
+                background-color: rgba(212, 98, 98, 0.14);
                 border: 1px solid {COLOR_DANGER};
                 color: {COLOR_DANGER};
                 border-radius: 6px;
-                padding: 0 16px;
+                padding: 0 12px;
             }}
             QPushButton:hover {{
                 background-color: rgba(239, 68, 68, 0.3);
             }}
             QPushButton:disabled {{
-                background-color: #101C30;
-                border-color: #1E3A5F;
-                color: #475569;
+                background-color: {COLOR_BG_ACTIVE};
+                border-color: {COLOR_BORDER};
+                color: #596373;
             }}
         """)
         self.btn_cancel.clicked.connect(self.cancel_operation)
@@ -1497,14 +2101,13 @@ class TabCleaner(QWidget):
         right_lay.addLayout(btn_bar)
 
         splitter.addWidget(right_widget)
-        splitter.setStretchFactor(0, 4)
-        splitter.setStretchFactor(1, 6)
+        splitter.setStretchFactor(0, 6)
+        splitter.setStretchFactor(1, 4)
+        splitter.setSizes([540, 360])
         layout.addWidget(splitter)
 
-        # Inicializar estado visual de Sudo (inactivo por defecto, controlado por el usuario)
-        self.chk_sudo.setChecked(False)
-        self.lbl_sudo_status.setText("🛡️ Sudo: Inactivo")
-        self.lbl_sudo_status.setStyleSheet("color: #94A3B8; background-color: rgba(148, 163, 184, 0.1); border: 1px solid #475569; border-radius: 4px; padding: 3px 8px;")
+        # Sincronizar estado visual de Sudo con la verdad del sistema (INV-1)
+        self.sync_sudo_status_from_system()
 
         # Log inicial de bienvenida
         self.append_log("🟢 Módulo SRE BleachBit Cleaner inicializado.", "success")
@@ -1513,19 +2116,20 @@ class TabCleaner(QWidget):
 
     def _create_kpi_card(self, title: str, val: str, color_hex: str) -> QFrame:
         card = QFrame()
-        card.setStyleSheet(f"background-color: {COLOR_BG_CARD}; border: 1px solid {COLOR_BORDER}; border-radius: 6px; padding: 8px;")
+        card.setObjectName("KpiCard")
+        card.setStyleSheet(f"QFrame#KpiCard {{ background-color: {COLOR_BG_CARD}; border: 1px solid {COLOR_BORDER}; border-radius: 6px; padding: 6px; }}")
         lay = QVBoxLayout(card)
         lay.setContentsMargins(8, 6, 8, 6)
         lay.setSpacing(2)
 
         lbl_t = QLabel(title)
         lbl_t.setFont(QFont("Inter", 8))
-        lbl_t.setStyleSheet(f"color: {COLOR_TEXT_MUTED};")
+        lbl_t.setStyleSheet(f"color: {COLOR_TEXT_MUTED}; border: none;")
 
         lbl_v = QLabel(val)
         lbl_v.setObjectName("ValLabel")
         lbl_v.setFont(QFont("Inter", 12, QFont.Weight.Bold))
-        lbl_v.setStyleSheet(f"color: {color_hex};")
+        lbl_v.setStyleSheet(f"color: {color_hex}; border: none;")
 
         lay.addWidget(lbl_t)
         lay.addWidget(lbl_v)
@@ -1569,6 +2173,7 @@ class TabCleaner(QWidget):
             for j in range(top.childCount()):
                 top.child(j).setCheckState(0, state)
         self.tree.blockSignals(False)
+        self._sync_matrix_from_tree()
 
     def select_safe_presets(self):
         """Selecciona únicamente cachés y deselecciona papelera y temporales críticos."""
@@ -1585,6 +2190,243 @@ class TabCleaner(QWidget):
                     else:
                         child.setCheckState(0, Qt.CheckState.Unchecked)
         self.tree.blockSignals(False)
+        self._sync_matrix_from_tree()
+
+    def select_history_presets(self):
+        """Selecciona únicamente el historial de navegación de todos los perfiles."""
+        self.tree.blockSignals(True)
+        for i in range(self.tree.topLevelItemCount()):
+            top = self.tree.topLevelItem(i)
+            for j in range(top.childCount()):
+                child = top.child(j)
+                data = child.data(0, Qt.ItemDataRole.UserRole)
+                if data and data.get("type") == "option":
+                    opt: CleanerOption = data["data"]
+                    if opt.opt_id.endswith("__history"):
+                        child.setCheckState(0, Qt.CheckState.Checked)
+                    else:
+                        child.setCheckState(0, Qt.CheckState.Unchecked)
+        self.tree.blockSignals(False)
+        self._sync_matrix_from_tree()
+
+    def select_logout_presets(self):
+        """Selecciona Historial + Logout Google/Sesiones en todos los perfiles."""
+        self.tree.blockSignals(True)
+        for i in range(self.tree.topLevelItemCount()):
+            top = self.tree.topLevelItem(i)
+            for j in range(top.childCount()):
+                child = top.child(j)
+                data = child.data(0, Qt.ItemDataRole.UserRole)
+                if data and data.get("type") == "option":
+                    opt: CleanerOption = data["data"]
+                    if opt.opt_id.endswith("__history") or opt.opt_id.endswith("__google_logout"):
+                        child.setCheckState(0, Qt.CheckState.Checked)
+                    else:
+                        child.setCheckState(0, Qt.CheckState.Unchecked)
+        self.tree.blockSignals(False)
+        self._sync_matrix_from_tree()
+
+    # ── MATRIZ COMPACTA DE PERFILES (15 CHROME + BRAVE) ───────────────────────
+    def _tree_option_map(self) -> Dict[str, QTreeWidgetItem]:
+        mapping: Dict[str, QTreeWidgetItem] = {}
+        for i in range(self.tree.topLevelItemCount()):
+            top = self.tree.topLevelItem(i)
+            for j in range(top.childCount()):
+                child = top.child(j)
+                data = child.data(0, Qt.ItemDataRole.UserRole)
+                if data and data.get("type") == "option":
+                    mapping[data["data"].opt_id] = child
+        return mapping
+
+    def populate_browser_matrix(self):
+        """Puebla la matriz compacta de perfiles (1 fila por perfil)."""
+        if not hasattr(self, "browser_table"):
+            return
+        self.browser_table.blockSignals(True)
+        self.browser_table.setRowCount(0)
+
+        rows_meta: List[Tuple[str, str, str, str]] = []
+        for cat in self.categories:
+            if cat.cat_id not in ("google_chrome", "brave_browser"):
+                continue
+            seen_profiles: Set[str] = set()
+            for opt in cat.options:
+                parts = opt.opt_id.split("__")
+                if len(parts) == 3 and parts[1] not in seen_profiles:
+                    seen_profiles.add(parts[1])
+                    fn = parts[1]
+                    # Extraer nombre legible entre corchetes si existe
+                    dn = opt.label.split("[", 1)[1].rstrip("]") if "[" in opt.label else fn
+                    rows_meta.append((cat.cat_id, cat.icon, fn, dn))
+
+        opt_map = self._tree_option_map()
+        for r_idx, (cat_id, icon, fn, dn) in enumerate(rows_meta):
+            self.browser_table.insertRow(r_idx)
+            self.browser_table.setRowHeight(r_idx, 30)
+
+            name_item = QTableWidgetItem(f"{icon} {dn}")
+            name_item.setData(Qt.ItemDataRole.UserRole, (cat_id, fn))
+            name_item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            self.browser_table.setItem(r_idx, 0, name_item)
+
+            col_suffixes = [
+                ("web_cache", "gpu_cache", "service_workers", "sqlite_vacuum"),
+                ("history",),
+                ("google_logout",),
+                ("plugin_cache",),
+            ]
+            for c_idx, suffixes in enumerate(col_suffixes, start=1):
+                chk_item = QTableWidgetItem()
+                chk_item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+                checked = any(
+                    opt_map.get(f"{cat_id}__{fn}__{sfx}") is not None
+                    and opt_map[f"{cat_id}__{fn}__{sfx}"].checkState(0) == Qt.CheckState.Checked
+                    for sfx in suffixes
+                )
+                chk_item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+                if c_idx == 3 and checked:
+                    chk_item.setBackground(QColor(245, 158, 11, 45))
+                self.browser_table.setItem(r_idx, c_idx, chk_item)
+
+        self.browser_table.blockSignals(False)
+        self._sync_matrix_header_states()
+
+    def _sync_matrix_header_states(self):
+        if not hasattr(self, "browser_header"):
+            return
+        visible_rows = [r for r in range(self.browser_table.rowCount()) if not self.browser_table.isRowHidden(r)]
+        for col in (1, 2, 3, 4):
+            enabled_items = []
+            for r in visible_rows:
+                it = self.browser_table.item(r, col)
+                if it is not None and (it.flags() & Qt.ItemFlag.ItemIsEnabled) and (it.flags() & Qt.ItemFlag.ItemIsUserCheckable):
+                    enabled_items.append(it)
+            if not enabled_items:
+                self.browser_header.set_column_state(col, Qt.CheckState.Unchecked)
+                continue
+            checked_cnt = sum(1 for it in enabled_items if it.checkState() == Qt.CheckState.Checked)
+            if checked_cnt == 0:
+                self.browser_header.set_column_state(col, Qt.CheckState.Unchecked)
+            elif checked_cnt == len(enabled_items):
+                self.browser_header.set_column_state(col, Qt.CheckState.Checked)
+            else:
+                self.browser_header.set_column_state(col, Qt.CheckState.PartiallyChecked)
+
+    def _sync_matrix_from_tree(self):
+        if not hasattr(self, "browser_table"):
+            return
+        opt_map = self._tree_option_map()
+        col_suffixes = [
+            ("web_cache", "gpu_cache", "service_workers", "sqlite_vacuum"),
+            ("history",),
+            ("google_logout",),
+            ("plugin_cache",),
+        ]
+        self.browser_table.blockSignals(True)
+        for r_idx in range(self.browser_table.rowCount()):
+            name_item = self.browser_table.item(r_idx, 0)
+            if not name_item:
+                continue
+            cat_id, fn = name_item.data(Qt.ItemDataRole.UserRole)
+            for c_idx, suffixes in enumerate(col_suffixes, start=1):
+                chk_item = self.browser_table.item(r_idx, c_idx)
+                if not chk_item:
+                    continue
+                checked = any(
+                    opt_map.get(f"{cat_id}__{fn}__{sfx}") is not None
+                    and opt_map[f"{cat_id}__{fn}__{sfx}"].checkState(0) == Qt.CheckState.Checked
+                    for sfx in suffixes
+                )
+                chk_item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+                chk_item.setBackground(QColor(245, 158, 11, 45) if (c_idx == 3 and checked) else QColor(0, 0, 0, 0))
+        self.browser_table.blockSignals(False)
+        self._sync_matrix_header_states()
+
+    def _on_matrix_item_changed(self, item: QTableWidgetItem):
+        col = item.column()
+        if col == 0:
+            return
+        name_item = self.browser_table.item(item.row(), 0)
+        if not name_item:
+            return
+        cat_id, fn = name_item.data(Qt.ItemDataRole.UserRole)
+        col_suffixes = {
+            1: ("web_cache", "gpu_cache", "service_workers", "sqlite_vacuum"),
+            2: ("history",),
+            3: ("google_logout",),
+            4: ("plugin_cache",),
+        }
+        state = item.checkState()
+        opt_map = self._tree_option_map()
+        self.tree.blockSignals(True)
+        for sfx in col_suffixes.get(col, ()):
+            t_item = opt_map.get(f"{cat_id}__{fn}__{sfx}")
+            if t_item:
+                t_item.setCheckState(0, state)
+        self.tree.blockSignals(False)
+        if col == 3:
+            item.setBackground(QColor(245, 158, 11, 45) if state == Qt.CheckState.Checked else QColor(0, 0, 0, 0))
+        if not getattr(self, "_syncing_header", False):
+            self._sync_matrix_header_states()
+
+    def _on_matrix_header_clicked(self, col: int):
+        if col not in (1, 2, 3, 4):
+            return
+        enabled_items = []
+        for r in range(self.browser_table.rowCount()):
+            if self.browser_table.isRowHidden(r):
+                continue
+            it = self.browser_table.item(r, col)
+            if it is not None and (it.flags() & Qt.ItemFlag.ItemIsEnabled) and (it.flags() & Qt.ItemFlag.ItemIsUserCheckable):
+                enabled_items.append(it)
+        if not enabled_items:
+            return
+        all_checked = all(it.checkState() == Qt.CheckState.Checked for it in enabled_items)
+        new_state = Qt.CheckState.Unchecked if all_checked else Qt.CheckState.Checked
+        self._syncing_header = True
+        try:
+            for it in enabled_items:
+                it.setCheckState(new_state)
+        finally:
+            self._syncing_header = False
+        self._sync_matrix_header_states()
+
+    def _filter_browser_matrix(self, text: str):
+        needle = text.strip().lower()
+        for r in range(self.browser_table.rowCount()):
+            it = self.browser_table.item(r, 0)
+            match = not needle or (it is not None and needle in it.text().lower())
+            self.browser_table.setRowHidden(r, not match)
+        self._sync_matrix_header_states()
+
+    def _refresh_browser_proc_badge(self):
+        if not hasattr(self, "lbl_browser_proc"):
+            return
+        all_bins = CleanerWorker._BROWSER_BINARIES["chrome"] | CleanerWorker._BROWSER_BINARIES["brave"]
+        my_uid = os.getuid()
+        count = 0
+        for proc in psutil.process_iter(["name", "uids"]):
+            try:
+                uids = proc.info.get("uids")
+                if uids is not None and uids.real != my_uid:
+                    continue
+                pname = (proc.info.get("name") or "").lower()
+                if pname in all_bins:
+                    count += 1
+            except Exception:
+                pass
+        if count > 0:
+            self.lbl_browser_proc.setText(f"🟡 Navegadores activos ({count} proc)")
+            self.lbl_browser_proc.setStyleSheet(
+                "color: #F59E0B; background-color: rgba(245, 158, 11, 0.12); "
+                "border: 1px solid #F59E0B; border-radius: 4px; padding: 3px 8px;"
+            )
+        else:
+            self.lbl_browser_proc.setText("🟢 Chrome/Brave: Detenidos")
+            self.lbl_browser_proc.setStyleSheet(
+                "color: #10B981; background-color: rgba(16, 185, 129, 0.12); "
+                "border: 1px solid #10B981; border-radius: 4px; padding: 3px 8px;"
+            )
 
     def on_tree_item_changed(self, item: QTreeWidgetItem, column: int):
         pass
@@ -1632,12 +2474,38 @@ class TabCleaner(QWidget):
         self.console.verticalScrollBar().setValue(self.console.verticalScrollBar().maximum())
 
     # ── GESTIÓN DE SUDO Y EJECUCIÓN DIRECTA DE SCRIPTS ───────────────────────
+    def sync_sudo_status_from_system(self):
+        """Sincroniza chk_sudo y lbl_sudo_status con el estado real del sistema (INV-1)."""
+        mode = get_sudo_mode()
+        self.chk_sudo.blockSignals(True)
+        if mode == "nopasswd":
+            self.chk_sudo.setChecked(True)
+            self.lbl_sudo_status.setText("🟢 Sudo: Activo (NOPASSWD)")
+            self.lbl_sudo_status.setStyleSheet(
+                "color: #10B981; background-color: rgba(16, 185, 129, 0.15); "
+                "border: 1px solid #10B981; border-radius: 4px; padding: 3px 8px;"
+            )
+        elif mode == "ticket":
+            self.chk_sudo.setChecked(True)
+            self.lbl_sudo_status.setText("🟢 Sudo: Activo (root)")
+            self.lbl_sudo_status.setStyleSheet(
+                "color: #10B981; background-color: rgba(16, 185, 129, 0.15); "
+                "border: 1px solid #10B981; border-radius: 4px; padding: 3px 8px;"
+            )
+        else:
+            self.chk_sudo.setChecked(False)
+            self.lbl_sudo_status.setText("🛡️ Sudo: Inactivo")
+            self.lbl_sudo_status.setStyleSheet(
+                "color: #94A3B8; background-color: rgba(148, 163, 184, 0.1); "
+                "border: 1px solid #475569; border-radius: 4px; padding: 3px 8px;"
+            )
+        self.chk_sudo.blockSignals(False)
+
     def on_sudo_toggled(self, checked: bool):
         if checked:
             # Comprobar si ya existe sesión de sudo activa o sin contraseña
             if check_sudo_active():
-                self.lbl_sudo_status.setText("🟢 Sudo: Activo (root)")
-                self.lbl_sudo_status.setStyleSheet("color: #10B981; background-color: rgba(16, 185, 129, 0.15); border: 1px solid #10B981; border-radius: 4px; padding: 3px 8px;")
+                self.sync_sudo_status_from_system()
                 self.append_log("🔑 Modo Sudo activado con éxito (privilegios de root verificados).", "success")
                 return
 
@@ -1652,8 +2520,7 @@ class TabCleaner(QWidget):
                 try:
                     p = subprocess.run(["sudo", "-S", "-v"], input=(pwd + "\n").encode(), capture_output=True, check=False)
                     if p.returncode == 0:
-                        self.lbl_sudo_status.setText("🟢 Sudo: Activo (root)")
-                        self.lbl_sudo_status.setStyleSheet("color: #10B981; background-color: rgba(16, 185, 129, 0.15); border: 1px solid #10B981; border-radius: 4px; padding: 3px 8px;")
+                        self.sync_sudo_status_from_system()
                         self.append_log("🔑 Modo Sudo autenticado con éxito vía sudo -v.", "success")
                     else:
                         QMessageBox.warning(self, "Error Sudo", "Contraseña incorrecta. No se pudo habilitar Sudo.")
@@ -1664,9 +2531,17 @@ class TabCleaner(QWidget):
             else:
                 self._reset_sudo_ui()
         else:
-            self.lbl_sudo_status.setText("🛡️ Sudo: Inactivo")
-            self.lbl_sudo_status.setStyleSheet("color: #94A3B8; background-color: rgba(148, 163, 184, 0.1); border: 1px solid #475569; border-radius: 4px; padding: 3px 8px;")
-            self.append_log("🛡️ Modo Sudo desactivado.", "info")
+            if is_sudo_nopasswd_active():
+                self.lbl_sudo_status.setText("🟡 Cleaner sin sudo (NOPASSWD activo)")
+                self.lbl_sudo_status.setStyleSheet(
+                    "color: #F59E0B; background-color: rgba(245, 158, 11, 0.12); "
+                    "border: 1px solid #F59E0B; border-radius: 4px; padding: 3px 8px;"
+                )
+                self.append_log("🛡️ Sudo desmarcado para Cleaner (el sistema sigue con NOPASSWD activo).", "info")
+            else:
+                self.lbl_sudo_status.setText("🛡️ Sudo: Inactivo")
+                self.lbl_sudo_status.setStyleSheet("color: #94A3B8; background-color: rgba(148, 163, 184, 0.1); border: 1px solid #475569; border-radius: 4px; padding: 3px 8px;")
+                self.append_log("🛡️ Modo Sudo desactivado.", "info")
 
     def _reset_sudo_ui(self):
         self.chk_sudo.blockSignals(True)
@@ -1762,6 +2637,7 @@ class TabCleaner(QWidget):
             return
 
         use_sudo = self.chk_sudo.isChecked()
+        auto_close = self.chk_auto_close.isChecked() if hasattr(self, "chk_auto_close") else False
 
         self.btn_preview.setEnabled(False)
         self.btn_clean.setEnabled(False)
@@ -1774,7 +2650,13 @@ class TabCleaner(QWidget):
         self._update_kpi(self.kpi_files, "0")
         self._update_kpi(self.kpi_errors, "0")
 
-        self.worker = CleanerWorker(selected, really_delete, use_sudo=use_sudo, parent=self)
+        self.worker = CleanerWorker(
+            selected,
+            really_delete,
+            use_sudo=use_sudo,
+            auto_close_browsers=auto_close,
+            parent=self,
+        )
         self.worker.sig_log.connect(self.append_log)
         self.worker.sig_progress.connect(self.on_worker_progress)
         self.worker.sig_stats.connect(self.on_worker_stats)
@@ -1812,6 +2694,7 @@ class TabCleaner(QWidget):
         self._update_kpi(self.kpi_files, f"{summary['total_files']:,}")
         self._update_kpi(self.kpi_errors, str(summary["total_errors"]))
         self._update_kpi(self.kpi_protected, f"{summary['total_protected']} Bóvedas OK")
+        self._refresh_browser_proc_badge()
 
     # ── PERSISTENCIA DE SESIÓN & SHUTDOWN ─────────────────────────────────────
     def save_state(self) -> dict:
@@ -1847,12 +2730,12 @@ class TabCleaner(QWidget):
                         else:
                             child.setCheckState(0, Qt.CheckState.Unchecked)
             self.tree.blockSignals(False)
+            self._sync_matrix_from_tree()
 
-        sudo_wanted = state.get("sudo_enabled", False)
-        if sudo_wanted and check_sudo_active():
-            self.chk_sudo.setChecked(True)
-        else:
+        if state.get("sudo_enabled", False) and not is_sudo_nopasswd_active() and not check_sudo_active():
             self._reset_sudo_ui()
+        else:
+            self.sync_sudo_status_from_system()
 
     def shutdown(self):
         """Detiene ordenadamente los workers si están en ejecución."""

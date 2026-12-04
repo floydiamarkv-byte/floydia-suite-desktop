@@ -139,7 +139,8 @@ from modules.state_store import atomic_write_json as atomic_json_write, atomic_w
 from theme import (
     COLOR_BG_DARK, COLOR_BG_CARD, COLOR_BORDER, COLOR_PRIMARY_CYAN,
     COLOR_SECONDARY_BLUE, COLOR_SUCCESS, COLOR_DANGER, COLOR_WARNING,
-    COLOR_TEXT_MAIN, COLOR_TEXT_MUTED, CancellableThread, stop_worker, is_worker_running
+    COLOR_TEXT_MAIN, COLOR_TEXT_MUTED, CancellableThread, stop_worker, is_worker_running,
+    FlowLayout,
 )
 
 # ── Ownership Registry & Fusión No Destructiva (FSU-008) ─────────────────────
@@ -757,6 +758,7 @@ class TabMcpSkills(QWidget):
         subtitle = QLabel("Gestión unificada de servidores MCP (~/.gemini/config/mcp_config.json) y presupuesto de tokens de Skills")
         subtitle.setFont(QFont("Inter", 10))
         subtitle.setStyleSheet(f"color: {COLOR_TEXT_MUTED};")
+        subtitle.setWordWrap(True)
         title_box.addWidget(title)
         title_box.addWidget(subtitle)
         top_box.addLayout(title_box)
@@ -792,8 +794,7 @@ class TabMcpSkills(QWidget):
         # Barra Superior de Presupuesto y Guardado
         top_card = QFrame()
         top_card.setProperty("class", "CardFrame")
-        top_card_lay = QHBoxLayout(top_card)
-        top_card_lay.setContentsMargins(12, 8, 12, 8)
+        top_card_lay = FlowLayout(top_card, margin=10, h_spacing=8, v_spacing=6)
         
         self.lbl_mcp_budget = QLabel("Presupuesto de MCPs: 0/5 (🟢 ÓPTIMO)")
         self.lbl_mcp_budget.setFont(QFont("Inter", 11, QFont.Weight.Bold))
@@ -918,7 +919,7 @@ class TabMcpSkills(QWidget):
         lbl_srv_title.setStyleSheet(f"color: {COLOR_PRIMARY_CYAN};")
         right_lay.addWidget(lbl_srv_title)
 
-        srv_actions = QHBoxLayout()
+        srv_actions = FlowLayout(h_spacing=6, v_spacing=6)
         btn_sel_all = QPushButton("Activar Todos")
         btn_sel_all.setObjectName("SecondaryBtn")
         btn_sel_all.clicked.connect(lambda: self.set_all_mcps(True))
@@ -932,6 +933,7 @@ class TabMcpSkills(QWidget):
 
         srv_scroll = QScrollArea()
         srv_scroll.setWidgetResizable(True)
+        srv_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         srv_scroll.setFrameShape(QFrame.Shape.NoFrame)
         srv_container = QWidget()
         self.servers_vbox = QVBoxLayout(srv_container)
@@ -955,8 +957,7 @@ class TabMcpSkills(QWidget):
         # 1. Barra Superior de Presupuesto y Acciones de Guardado
         top_skills_card = QFrame()
         top_skills_card.setProperty("class", "CardFrame")
-        top_card_lay = QHBoxLayout(top_skills_card)
-        top_card_lay.setContentsMargins(12, 8, 12, 8)
+        top_card_lay = FlowLayout(top_skills_card, margin=10, h_spacing=8, v_spacing=6)
         
         self.lbl_skills_budget = QLabel("Skills Activas: 0/10 (🟢 ÓPTIMO - <700 tokens)")
         self.lbl_skills_budget.setFont(QFont("Inter", 11, QFont.Weight.Bold))
@@ -1040,10 +1041,10 @@ class TabMcpSkills(QWidget):
         right_content_lay.setSpacing(8)
 
         # Barra de Filtros
-        filter_row = QHBoxLayout()
+        filter_row = FlowLayout(h_spacing=6, v_spacing=6)
         self.skill_search_input = QLineEdit()
         self.skill_search_input.setPlaceholderText("🔍 Buscar skill por nombre o descripción...")
-        self.skill_search_input.setFixedWidth(240)
+        self.skill_search_input.setMinimumWidth(180)
         
         self.skill_filter_timer = QTimer(self)
         self.skill_filter_timer.setSingleShot(True)
@@ -1082,6 +1083,7 @@ class TabMcpSkills(QWidget):
 
         scroll_skills = QScrollArea()
         scroll_skills.setWidgetResizable(True)
+        scroll_skills.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll_skills.setFrameShape(QFrame.Shape.NoFrame)
         scroll_container = QWidget()
         self.skills_vbox = QVBoxLayout(scroll_container)

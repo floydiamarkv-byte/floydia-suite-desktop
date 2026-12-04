@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bgOn" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1F1A"/>
+      <stop offset="100%" stop-color="#06100E"/>
+    </linearGradient>
+    <linearGradient id="borderOn" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="crystalLeftOn" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+  </defs>
+  <rect x="10" y="10" width="236" height="236" rx="52" ry="52" fill="url(#bgOn)" stroke="url(#borderOn)" stroke-width="8"/>
+  <g transform="translate(128, 128) scale(0.45) translate(-256, -256)">
+    <polygon points="256,105 150,335 256,245" fill="url(#crystalLeftOn)" stroke="#6EE7B7" stroke-width="4" stroke-linejoin="round"/>
+    <polygon points="256,105 362,335 256,245" fill="#0F2922" stroke="#10B981" stroke-width="4" stroke-linejoin="round"/>
+    <polygon points="150,335 362,335 256,245" fill="#059669" stroke="#34D399" stroke-width="4" stroke-linejoin="round"/>
+  </g>
+  <!-- Badge verde Modo Agente Sudo ON -->
+  <circle cx="198" cy="198" r="42" fill="#10B981" stroke="#06100E" stroke-width="8"/>
+  <path d="M198 175 L186 200 L198 200 L194 221 L212 194 L199 194 Z" fill="#FFFFFF"/>
+</svg>

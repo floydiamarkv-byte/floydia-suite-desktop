@@ -43,7 +43,7 @@ from theme import (
     COLOR_BG_DARK, COLOR_BG_CARD, COLOR_BORDER, COLOR_PRIMARY_CYAN,
     COLOR_SECONDARY_BLUE, COLOR_SUCCESS, COLOR_DANGER, COLOR_WARNING,
     COLOR_TEXT_MAIN, COLOR_TEXT_MUTED, CancellableThread, stop_worker, is_worker_running,
-    get_provider_color, get_account_badge_label
+    get_provider_color, get_account_badge_label, FlowLayout
 )
 
 def find_workspace_root() -> str:
@@ -1302,9 +1302,9 @@ class DeepSeekExportDialog(QDialog):
             tag = a.get("account_tag", "C1").lower()
             yaml_lines.append(f"""  deepseek_{tag}:
     name: "{a.get('name')}"
-    env_key: {a.get('env_key')}
+    key_env: {a.get('env_key')}
     base_url: {a.get('base_url')}
-    api: openai-completions
+    api_mode: chat_completions
     models:
       - deepseek-chat
       - deepseek-reasoner""")
@@ -1621,12 +1621,11 @@ class TabApiManager(QWidget):
         layout.addLayout(kpi_row)
 
         # ── 3. Barra de Búsqueda, Filtros Multi-Cuenta & Selección Masiva ──────
-        filter_bar = QHBoxLayout()
-        filter_bar.setSpacing(8)
+        filter_bar = FlowLayout(h_spacing=8, v_spacing=6)
 
         self.txt_search = QLineEdit()
         self.txt_search.setPlaceholderText("🔍 Buscar por nombre, cuenta [C1], proveedor, URL o variable .env...")
-        self.txt_search.setMinimumWidth(260)
+        self.txt_search.setMinimumWidth(180)
         self.txt_search.textChanged.connect(self.populate_table)
         filter_bar.addWidget(self.txt_search)
 
@@ -1692,6 +1691,7 @@ class TabApiManager(QWidget):
         table_lay.setContentsMargins(4, 4, 4, 4)
 
         self.table_apis = QTableWidget()
+        self.table_apis.setShowGrid(False)
         self.table_apis.setColumnCount(8)
         self.table_apis.setHorizontalHeaderLabels([
             "Activa", "Cuenta / Nombre", "Variable .env", "Base URL", "API Key (Enmascarada)", "Modelo Test", "Estado / Ping", "Acciones"
@@ -1701,12 +1701,14 @@ class TabApiManager(QWidget):
         for i in range(1, 8):
             self.table_apis.horizontalHeader().setSectionResizeMode(i, QHeaderView.ResizeMode.Interactive)
 
-        self.table_apis.setColumnWidth(1, 210)
-        self.table_apis.setColumnWidth(2, 160)
-        self.table_apis.setColumnWidth(3, 210)
-        self.table_apis.setColumnWidth(4, 140)
-        self.table_apis.setColumnWidth(5, 140)
-        self.table_apis.setColumnWidth(6, 130)
+        self.table_apis.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.table_apis.setTextElideMode(Qt.TextElideMode.ElideRight)
+        self.table_apis.setMinimumWidth(0)
+        self.table_apis.setColumnWidth(2, 140)
+        self.table_apis.setColumnWidth(3, 180)
+        self.table_apis.setColumnWidth(4, 120)
+        self.table_apis.setColumnWidth(5, 130)
+        self.table_apis.setColumnWidth(6, 110)
         self.table_apis.setColumnWidth(7, 130)
 
         self.table_apis.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
