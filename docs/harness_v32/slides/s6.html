@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{--bg:#020617;--panel:#0b1220;--line:#1e293b;--txt:#e2e8f0;--dim:#a9b4c4;
+        --cyan:#22d3ee;--emerald:#34d399;--violet:#a78bfa;--amber:#fbbf24;--rose:#fb7185}
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{width:1920px;height:1080px;overflow:hidden}
+  body{background:var(--bg);color:var(--txt);font-family:'JetBrains Mono',monospace;
+       padding:72px 92px;display:flex;flex-direction:column}
+  .top{display:flex;align-items:center;gap:16px;border-bottom:1px solid var(--line);padding-bottom:22px}
+  .dot{width:12px;height:12px;border-radius:50%;background:var(--emerald);box-shadow:0 0 14px var(--emerald)}
+  .brand{font-size:20px;color:var(--dim);letter-spacing:2px}
+  .brand b{color:var(--cyan)}
+  .num{margin-left:auto;font-size:18px;color:var(--dim)}
+  h1{font-size:62px;line-height:1.1;margin:44px 0 22px;letter-spacing:-1.5px}
+  h1 .hl{color:var(--cyan)}
+  h2{font-size:44px;margin:34px 0 18px;letter-spacing:-.5px}
+  p.lead{font-size:26px;color:#c3cddd;line-height:1.55;max-width:1560px}
+  ul{list-style:none;margin-top:18px}
+  li{font-size:26px;line-height:1.72;color:#cfd8e6;padding-left:34px;position:relative}
+  li:before{content:"›";position:absolute;left:0;color:var(--cyan);font-weight:700}
+  li b{color:var(--txt)}
+  table{border-collapse:collapse;margin-top:16px;font-size:21px;width:100%}
+  th,td{border-bottom:1px solid var(--line);padding:9px 12px;text-align:left;vertical-align:top}
+  th{color:var(--dim);font-weight:600;font-size:18px;letter-spacing:1px}
+  td b{color:var(--cyan)}
+  .kpi{display:flex;gap:22px;margin-top:auto;padding-top:26px;border-top:1px solid var(--line)}
+  .box{flex:1;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:20px 22px}
+  .box .n{font-size:36px;font-weight:700;color:var(--cyan)}
+  .box .n.g{color:var(--emerald)} .box .n.a{color:var(--amber)} .box .n.v{color:var(--violet)}
+  .box .l{font-size:17px;color:var(--dim);margin-top:6px;line-height:1.35}
+  .foot{margin-top:20px;font-size:16px;color:#7c8ba1;display:flex;justify-content:space-between}
+</style></head>
+<body>
+  <div class="top"><div class="dot"></div><div class="brand">ARNÉS <b>FLOYDIA</b> · v32</div>
+    <div class="num">06 / 06</div></div>
+  
+        <h2>Cómo usar la palanca (paso a paso)</h2>
+        <ul>
+          <li><b>1.</b> Abre la Suite → pestaña <b>Palanca Harness</b></li>
+          <li><b>2.</b> Elige la tarjeta del agente (AGY solo lectura)</li>
+          <li><b>3.</b> Mueve la palanca a la marcha (<b>NVIDIA FREE</b>, OPENCODE, PRO, VISION)</li>
+          <li><b>4.</b> Pulsa <b>APLICAR</b>: escribe config + persiste SSOT (lock y backup)</li>
+          <li><b>5.</b> Verifica <b>OK</b> y "Todo alineado"; si hay DRIFT, <b>REFRESCAR SSOT</b></li>
+          <li><b>6.</b> Abre <b>sesión nueva</b> del agente para que cargue el modelo</li>
+        </ul>
+        
+  <div class="kpi"><div class="box"><div class="n g">OK</div><div class="l">estado sano</div></div><div class="box"><div class="n a">DRIFT</div><div class="l">revisar</div></div><div class="box"><div class="n ">refresh</div><div class="l">releer SSOT</div></div><div class="box"><div class="n v">--apply</div><div class="l">CLI equivalente</div></div></div>
+  <div class="foot"><span>Medido en HP15 · 2026-11-27</span><span>GUIA_HARNESS_FLOYDIA_V32.md</span></div>
+</body></html>

@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Arnés FloydIA v32 — Palanca, prioridades y motores</title>
+<style>
+  :root{
+    --bg:#020617; --panel:#0b1220; --panel2:#0e1729; --line:#1e293b; --txt:#e2e8f0;
+    --dim:#9fb0c7; --cyan:#22d3ee; --emerald:#34d399; --violet:#a78bfa; --amber:#fbbf24;
+    --rose:#fb7185; --blue:#60a5fa;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--txt);font-family:'JetBrains Mono',ui-monospace,monospace;
+       padding:54px 64px;width:1920px}
+  .head{display:flex;align-items:flex-end;gap:18px;border-bottom:2px solid var(--line);padding-bottom:22px}
+  .dot{width:14px;height:14px;border-radius:50%;background:var(--emerald);box-shadow:0 0 18px var(--emerald)}
+  h1{font-size:46px;letter-spacing:-1px;line-height:1.05}
+  h1 b{color:var(--cyan)}
+  .sub{color:var(--dim);font-size:18px;margin-left:auto;text-align:right;line-height:1.5}
+  h2{font-size:25px;margin:34px 0 14px;letter-spacing:.5px}
+  h2 .n{color:var(--cyan);margin-right:10px}
+  .grid{display:grid;gap:14px}
+  .g4{grid-template-columns:repeat(4,1fr)}
+  .g3{grid-template-columns:repeat(3,1fr)}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+  .card h3{font-size:18px;margin-bottom:8px}
+  .card .tag{display:inline-block;font-size:11px;letter-spacing:1px;padding:3px 8px;border-radius:999px;
+             border:1px solid var(--line);color:var(--dim);margin-bottom:8px}
+  .card p,.card li{font-size:14px;color:#c7d2e2;line-height:1.6}
+  .card ul{list-style:none;margin-top:6px}
+  .card li{padding-left:16px;position:relative}
+  .card li:before{content:"›";position:absolute;left:0;color:var(--cyan)}
+  .badge{font-size:11px;padding:2px 7px;border-radius:6px;margin-left:6px}
+  .ok{background:rgba(52,211,153,.12);color:var(--emerald);border:1px solid rgba(52,211,153,.35)}
+  .ro{background:rgba(167,139,250,.12);color:var(--violet);border:1px solid rgba(167,139,250,.35)}
+  .warn{background:rgba(251,191,36,.12);color:var(--amber);border:1px solid rgba(251,191,36,.35)}
+  table{width:100%;border-collapse:collapse;font-size:14px;margin-top:4px}
+  th,td{border-bottom:1px solid var(--line);padding:9px 10px;text-align:left;vertical-align:top}
+  th{color:var(--dim);font-size:11px;letter-spacing:1.2px;text-transform:uppercase}
+  td b{color:var(--cyan)}
+  .flow{display:flex;gap:8px;align-items:stretch;margin-top:6px}
+  .step{flex:1;background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:12px 12px;font-size:13px;line-height:1.45}
+  .step b{display:block;color:var(--txt);font-size:13px;margin-bottom:4px}
+  .step .k{color:var(--dim);font-size:11px;letter-spacing:1px}
+  .arrow{align-self:center;color:var(--cyan);font-size:20px}
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:6px}
+  .kpi{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
+  .kpi .v{font-size:30px;font-weight:700;color:var(--cyan)}
+  .kpi.g .v{color:var(--emerald)} .kpi.a .v{color:var(--amber)} .kpi.v .v{color:var(--violet)}
+  .kpi .l{color:var(--dim);font-size:12px;margin-top:6px;line-height:1.4}
+  .steps{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:6px}
+  .st{background:var(--panel2);border:1px solid var(--line);border-left:3px solid var(--cyan);
+      border-radius:10px;padding:12px 14px;font-size:13px;line-height:1.5}
+  .st b{color:var(--cyan)}
+  .cmd{background:#050b16;border:1px solid var(--line);border-radius:10px;padding:12px 14px;
+       font-size:13px;line-height:1.7;color:#c7d2e2;margin-top:6px}
+  .cmd span{color:var(--emerald)}
+  .foot{display:flex;justify-content:space-between;color:#6f7f96;font-size:12px;
+        border-top:1px solid var(--line);margin-top:30px;padding-top:14px}
+</style>
+</head>
+<body>
+  <div class="head">
+    <div class="dot"></div>
+    <h1>ARNÉS <b>FLOYDIA</b> · v32<br><span style="font-size:22px;color:var(--dim)">Palanca por agente · prioridades · motores</span></h1>
+    <div class="sub">FloydIA Suite 2.0 · HP15 (Debian 13)<br>Actualizado 2026-11-27 · coste de decidir: $0.00</div>
+  </div>
+
+  <h2><span class="n">01</span>Qué es el arnés</h2>
+  <div class="grid g3">
+    <div class="card"><span class="tag">SELECTOR</span><p>Decide <b>qué motor</b> hace cada tarea antes de llamar a nadie. Nada de “probar a ver qué pasa”.</p></div>
+    <div class="card"><span class="tag">SSOT ÚNICO</span><p><b>harness_mode.json</b> es la única verdad. Los agentes solo leen; la palanca escribe con <b>lock</b>, backup y verificación.</p></div>
+    <div class="card"><span class="tag">GOBIERNO</span><p>Cupos, candados y fallbacks se aplican <b>antes</b> del gasto. Por defecto, todo en <b>NVIDIA FREE ($0.00)</b>.</p></div>
+  </div>
+
+  <h2><span class="n">02</span>Las cuatro palancas</h2>
+  <div class="grid g4">
+    <div class="card"><h3>AGY <span class="badge ro">SOLO LECTURA</span></h3>
+      <p>GEMINI HIGH · <b>gemini-3.8-flash-high</b></p>
+      <p style="color:var(--dim);margin-top:6px">CLI sobre suscripción Google Pro. No se proyecta por archivo.</p></div>
+    <div class="card"><h3>DSH <span class="badge ok">NVIDIA FREE</span></h3>
+      <ul><li>NVIDIA FREE · nim_local/deepseek-v4.1-flash</li><li>OPENCODE · opencode_go/deepseek-v4.1-flash</li><li>OPENCODE PRO · opencode_go/deepseek-v4-pro</li></ul></div>
+    <div class="card"><h3>OPENCODE <span class="badge ok">NVIDIA FREE</span></h3>
+      <ul><li>NVIDIA FREE · nim_local/deepseek-v4.1-flash</li><li>OPENCODE · opencode_go/deepseek-v4.1-flash</li><li>MINIMAX VISION · opencode_go/minimax-m3</li><li>OPENCODE PRO · opencode_go/deepseek-v4-pro</li></ul></div>
+    <div class="card"><h3>HERMES <span class="badge ok">NVIDIA FREE</span></h3>
+      <ul><li>NVIDIA FREE · nim_local/deepseek-v4.1-flash</li><li>OPENCODE · opencode_go/deepseek-v4.1-flash</li><li>OPENCODE PRO · opencode_go/deepseek-v4-pro</li></ul></div>
+  </div>
+
+  <h2><span class="n">03</span>Motores: cuál usar y cuándo</h2>
+  <table>
+    <tr><th>Motor</th><th>Coste</th><th>Cuándo usarlo</th><th>Evítalo para</th></tr>
+    <tr><td><b>NVIDIA NIM local</b> · deepseek-v4.1-flash / glm-5.3-flash</td><td>$0.00</td><td>Volumen, auxiliares, backend/DOM, texto, pruebas, compactación</td><td>Decisiones de arquitectura de máxima dificultad</td></tr>
+    <tr><td><b>OpenCode Go Flash</b> · deepseek-v4.1-flash</td><td>Bolsa Go · factor 0.6</td><td>Cuando NIM falla; visión fiable; sesión con criterio</td><td>Tareas triviales que NIM ya resuelve</td></tr>
+    <tr><td><b>DeepSeek V4 Pro</b> · Go</td><td>Tope $15/mes</td><td>Arquitectura, razonamiento crítico, segunda iteración</td><td>Volumen; no tiene visión</td></tr>
+    <tr><td><b>MiniMax M3</b> · Go</td><td>Tope $60/mes · tramos 512K</td><td>UI/frontend y visión (94%)</td><td>Texto masivo barato</td></tr>
+    <tr><td><b>Gemini 3.8 Flash</b> · AGY</td><td>Suscripción Google</td><td>QA visual 1M, validación de UI/CSS</td><td>Escritura desde la Suite (solo lectura)</td></tr>
+    <tr><td><b>Qwen 3.8 Flash</b> · Go</td><td>Tope $30/mes</td><td>Visión de respaldo, exploración</td><td>Trabajo principal</td></tr>
+  </table>
+
+  <h2><span class="n">04</span>Prioridades y enrutado</h2>
+  <div class="flow">
+    <div class="step"><b>Tarea</b><span class="k">entrada</span><br>Clasifica dificultad</div>
+    <div class="arrow">→</div>
+    <div class="step"><b>¿Git sucio?</b><span class="k">H1</span><br>Sí ⇒ FREE_READONLY</div>
+    <div class="arrow">→</div>
+    <div class="step"><b>¿Tiene imagen?</b><span class="k">H3</span><br>Sí ⇒ solo pool con visión</div>
+    <div class="arrow">→</div>
+    <div class="step"><b>NIM local</b><span class="k">modo nim_first</span><br>$0.00 primero</div>
+    <div class="arrow">→</div>
+    <div class="step"><b>Fallback Go</b><span class="k">si NIM falla</span><br>Flash / Pro / MiniMax</div>
+    <div class="arrow">→</div>
+    <div class="step"><b>R3</b><span class="k">candado humano</span><br>Token explícito + tope $3/5h</div>
+  </div>
+  <div class="grid g3" style="margin-top:12px">
+    <div class="card"><p><b>H2 · cupo caros:</b> máx. 30% de la ventana 5h ($3.60 de $12). Flash reservado al 70%.</p></div>
+    <div class="card"><p><b>H5 · concurrencia:</b> 2 en vuelo por cuenta NIM, 6 subagentes globales, breaker 60 s.</p></div>
+    <div class="card"><p><b>H8 · KV cache:</b> al volver de Free, el contexto se colapsa a [FALLBACK_SUMMARY].</p></div>
+  </div>
+
+  <h2><span class="n">05</span>Presupuesto y candados</h2>
+  <div class="kpis">
+    <div class="kpi g"><div class="v">$60</div><div class="l">Bolsa única mensual (ponderada)</div></div>
+    <div class="kpi"><div class="v">$12 / $30</div><div class="l">Ventana 5 h / semanal</div></div>
+    <div class="kpi v"><div class="v">10 min</div><div class="l">Caducidad de reserva huérfana</div></div>
+    <div class="kpi a"><div class="v">0</div><div class="l">Saltos silenciosos a pago</div></div>
+  </div>
+
+  <h2><span class="n">06</span>Cómo usar la palanca (paso a paso)</h2>
+  <div class="steps">
+    <div class="st"><b>1.</b> Abre FloydIA Suite → <b>Palanca Harness</b>.</div>
+    <div class="st"><b>2.</b> Elige la tarjeta: AGY (ro), DSH, OPENCODE, HERMES.</div>
+    <div class="st"><b>3.</b> Mueve la palanca a la marcha deseada.</div>
+    <div class="st"><b>4.</b> Pulsa <b>APLICAR</b> (config + SSOT con lock y backup).</div>
+    <div class="st"><b>5.</b> Verifica <b>OK</b> y “Todo alineado”. Si DRIFT → <b>REFRESCAR SSOT</b>.</div>
+    <div class="st"><b>6.</b> Abre <b>sesión nueva</b> del agente para cargar el modelo.</div>
+  </div>
+  <div class="cmd">
+    <div><span>$</span> python3 SCRIPTS/agent_gear.py status        # 4/4 OK · real vs SSOT</div>
+    <div><span>$</span> python3 SCRIPTS/agent_gear.py set --agent opencode --gear nvidia_free --apply</div>
+    <div><span>$</span> python3 SCRIPTS/agent_gear.py list --agent dsh</div>
+  </div>
+
+  <div class="foot">
+    <span>Fuente: harness_mode.json (agent_gears) · verificado 2026-11-27 · 91/91 + 91/91 + 28/28 tests</span>
+    <span>FloydIA Suite 2.0 · SRE &amp; AI Hub</span>
+  </div>
+</body>
+</html>

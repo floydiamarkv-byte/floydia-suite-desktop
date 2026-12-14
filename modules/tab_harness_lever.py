@@ -80,6 +80,17 @@ def _agents(doc: dict) -> dict:
     return ((doc.get("agent_gears") or {}).get("agents") or {})
 
 
+def _accounts(doc: dict) -> dict:
+    return ((doc.get("opencode_accounts") or {}).get("accounts") or {})
+
+
+ACCOUNT_STATUS_COLOR = {
+    "active": "#10B981",
+    "free": "#F59E0B",
+    "expired": "#EF4444",
+}
+
+
 def _detected() -> dict:
     try:
         r = subprocess.run(
@@ -96,8 +107,8 @@ def _detected() -> dict:
 class _GearWorker(QThread):
     done = pyqtSignal(int, str)
 
-    def __init__(self, agent: str, gear: str) -> None:
-        super().__init__()
+    def __init__(self, agent: str, gear: str, parent=None) -> None:
+        super().__init__(parent)
         self.agent = agent
         self.gear = gear
 
@@ -111,6 +122,28 @@ class _GearWorker(QThread):
             self.done.emit(r.returncode, (r.stdout + r.stderr).strip())
         except Exception as exc:  # noqa: BLE001
             self.done.emit(5, str(exc))
+
+
+class _AccountWorker(QThread):
+    """Aplica cuenta OpenCode Go por agente vía agent_gear.py (sin mutar desde UI)."""
+
+    done = pyqtSignal(str, str, int, str)
+
+    def __init__(self, agent: str, account: str, parent=None) -> None:
+        super().__init__(parent)
+        self.agent = agent
+        self.account = account
+
+    def run(self) -> None:
+        try:
+            r = subprocess.run(
+                [sys.executable, str(GEAR_TOOL), "account-set", "--agent", self.agent,
+                 "--account", self.account, "--apply"],
+                capture_output=True, text=True, timeout=90,
+            )
+            self.done.emit(self.agent, self.account, r.returncode, (r.stdout + r.stderr).strip())
+        except Exception as exc:  # noqa: BLE001
+            self.done.emit(self.agent, self.account, 5, str(exc))
 
 
 
@@ -288,6 +321,7 @@ class GearLever(QWidget):
 
 class LeverCard(QFrame):
     request = pyqtSignal(str, str)
+    account_request = pyqtSignal(str, str)
 
     def __init__(self, agent: str, accent: str, parent=None) -> None:
         super().__init__(parent)
@@ -295,6 +329,9 @@ class LeverCard(QFrame):
         self.accent = accent
         self._dirty = False
         self._last_active = ""
+        self._last_account = ""
+        self._acc_busy = False
+        self._acc_buttons: dict[str, QPushButton] = {}
         self.setObjectName("leverCard")
         self.setStyleSheet(
             f"#leverCard{{border:1px solid {COLOR_BORDER};border-radius:16px;"
@@ -321,6 +358,40 @@ class LeverCard(QFrame):
         self.pending.setStyleSheet(f"color:{COLOR_TEXT_MUTED};font-size:10px;")
         lay.addWidget(self.pending)
 
+        # Selector directo de cuenta OpenCode Go (1 clic por botón, independiente por agente)
+        acc_box = QFrame()
+        acc_box.setStyleSheet(
+            f"QFrame{{border:1px solid rgba(30,58,95,0.65);border-radius:8px;"
+            f"background:rgba(8,13,20,0.75);}}"
+        )
+        acc_lay = QVBoxLayout(acc_box)
+        acc_lay.setContentsMargins(6, 5, 6, 6)
+        acc_lay.setSpacing(4)
+
+        self.acc_label = QLabel("CUENTA OPENCODE GO")
+        self.acc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.acc_label.setStyleSheet(
+            f"border:none;background:transparent;color:{COLOR_TEXT_MUTED};font-size:8px;letter-spacing:1px;"
+        )
+        acc_lay.addWidget(self.acc_label)
+
+        if agent == "agy":
+            self._acc_row = None
+            self.acc_badge = QLabel("Google Pro · proxy :8088")
+            self.acc_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.acc_badge.setWordWrap(True)
+            self.acc_badge.setStyleSheet(
+                f"border:none;background:transparent;color:{COLOR_TEXT_MAIN};font-size:9px;font-weight:600;"
+            )
+            acc_lay.addWidget(self.acc_badge)
+        else:
+            self.acc_badge = None
+            self._acc_row = QHBoxLayout()
+            self._acc_row.setContentsMargins(0, 0, 0, 0)
+            self._acc_row.setSpacing(4)
+            acc_lay.addLayout(self._acc_row)
+        lay.addWidget(acc_box)
+
         self.btn = QPushButton("APLICAR")
         self.btn.setEnabled(False)
         self.btn.setStyleSheet(
@@ -331,7 +402,7 @@ class LeverCard(QFrame):
         self.btn.clicked.connect(self._apply)
         lay.addWidget(self.btn)
 
-    def set_state(self, spec: dict, row: dict | None) -> None:
+    def set_state(self, spec: dict, row: dict | None, accounts: dict | None = None) -> None:
         raw = (spec.get("gears") or {})
         active = spec.get("active", "")
         active_dep = bool((raw.get(active) or {}).get("deprecated"))
@@ -343,6 +414,7 @@ class LeverCard(QFrame):
             gears = [("", "—")]
         active = active if active else gears[0][0]
         self._writable = bool(spec.get("writable")) and not active_dep
+        self._set_account_state(spec, row, accounts or {})
         if active != self._last_active:
             self._dirty = False
             self._last_active = active
@@ -367,6 +439,100 @@ class LeverCard(QFrame):
         self.btn.setText("SOLO LECTURA" if not self._writable else "APLICAR")
         self.lever.setEnabled(True)
 
+    def _pill_style(self, is_active: bool, status: str) -> str:
+        st_col = ACCOUNT_STATUS_COLOR.get(status, COLOR_TEXT_MUTED)
+        if is_active:
+            return (
+                f"QPushButton{{background:{self.accent};color:#071018;font-weight:800;"
+                f"border:1px solid {self.accent};border-radius:6px;padding:4px 2px;font-size:9px;}}"
+                f"QPushButton:disabled{{background:{self.accent};color:#071018;}}"
+            )
+        border = st_col if status == "expired" else COLOR_BORDER
+        return (
+            f"QPushButton{{background:#0d1520;color:{COLOR_TEXT_MAIN};font-weight:600;"
+            f"border:1px solid {border};border-radius:6px;padding:4px 2px;font-size:9px;}}"
+            f"QPushButton:hover{{border-color:{self.accent};background:#142234;}}"
+            f"QPushButton:disabled{{background:#111923;color:#5b6b7e;}}"
+        )
+
+    def _set_account_state(self, spec: dict, row: dict | None, accounts: dict) -> None:
+        if self.agent == "agy":
+            px = (row or {}).get("proxy_8088_account") or "—"
+            px_meta = accounts.get(px) or {}
+            px_email = px_meta.get("email") or ""
+            if self.acc_badge is not None:
+                self.acc_badge.setText(f"Google Pro · proxy :8088 → {px.upper()}")
+                self.acc_badge.setToolTip(
+                    f"AGY usa suscripción Google Pro (solo lectura).\n"
+                    f"Proxy local :8088 usa actualmente: {px} ({px_email or 'n/a'})"
+                )
+            return
+        if self._acc_row is None:
+            return
+        current = str(spec.get("opencode_account") or "")
+        self._last_account = current
+        acc_ok = bool(row.get("account_match", True)) if row else True
+        det_acc = (row or {}).get("detected_account") or current or "—"
+        det_var = (row or {}).get("detected_secret_var") or "—"
+
+        keys = list(accounts.keys())
+        if list(self._acc_buttons.keys()) != keys:
+            while self._acc_row.count():
+                item = self._acc_row.takeAt(0)
+                if item and item.widget():
+                    item.widget().deleteLater()
+            self._acc_buttons.clear()
+            for alias in keys:
+                btn = QPushButton(alias.upper())
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.clicked.connect(lambda _checked=False, a=alias: self._on_account_click(a))
+                self._acc_row.addWidget(btn, 1)
+                self._acc_buttons[alias] = btn
+
+        if self._acc_busy:
+            return
+
+        for alias, btn in self._acc_buttons.items():
+            meta = accounts.get(alias) or {}
+            st = str(meta.get("status") or "unknown")
+            lbl = str(meta.get("label") or alias.upper())
+            email = meta.get("email") or "—"
+            cutoff = meta.get("billing_cutoff") or "sin fecha de corte"
+            is_act = alias == current
+            btn.setText(lbl)
+            btn.setStyleSheet(self._pill_style(is_act, st))
+            btn.setEnabled(bool(getattr(self, "_writable", False)) and not is_act)
+            btn.setToolTip(
+                f"{lbl} ({st}) · {email}\n"
+                f"Variable: {meta.get('secret_var','—')} · Corte: {cutoff}\n"
+                + ("Cuenta activa en este agente." if is_act else f"Clic para asignar {lbl} a {self.agent.upper()}")
+            )
+
+        st_color = COLOR_SUCCESS if acc_ok else COLOR_WARNING
+        st_txt = (f"CUENTA GO · {current.upper()} ✓" if acc_ok and current
+                  else f"CUENTA GO · DRIFT ({det_acc})")
+        self.acc_label.setText(st_txt)
+        self.acc_label.setToolTip(f"SSOT: {current} · real(archivo): {det_acc} ({det_var})")
+        self.acc_label.setStyleSheet(
+            f"border:none;background:transparent;color:{st_color};font-size:8px;font-weight:700;letter-spacing:1px;"
+        )
+
+    def set_account_busy(self, busy: bool, target_alias: str = "") -> None:
+        self._acc_busy = busy
+        for alias, btn in self._acc_buttons.items():
+            if busy:
+                btn.setEnabled(False)
+                if alias == target_alias:
+                    btn.setText("…")
+
+    def _on_account_click(self, alias: str) -> None:
+        if self._acc_busy or not getattr(self, "_writable", False):
+            return
+        if not alias or alias == self._last_account:
+            return
+        self.set_account_busy(True, alias)
+        self.account_request.emit(self.agent, alias)
+
     def _on_selected(self, key: str) -> None:
         if not getattr(self, "_writable", False):
             return
@@ -388,8 +554,10 @@ class LeverCard(QFrame):
 class TabHarnessLever(QWidget):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self._worker = None
-        self._status_worker = None
+        self._worker: QThread | None = None
+        self._status_worker: QThread | None = None
+        self._threads: set[QThread] = set()
+        self._queue: list[tuple[str, str, str]] = []
         self._rows: dict = {}
 
         root = QVBoxLayout(self)
@@ -413,6 +581,7 @@ class TabHarnessLever(QWidget):
         for agent in AGENT_ORDER:
             card = LeverCard(agent, AGENT_ACCENT.get(agent, COLOR_PRIMARY_CYAN))
             card.request.connect(self._on_request)
+            card.account_request.connect(self._on_account_request)
             self._cards[agent] = card
             cards.addWidget(card, 1)
 
@@ -441,60 +610,101 @@ class TabHarnessLever(QWidget):
         url = os.environ.get("S31_OPENCODE_DASHBOARD_URL", "https://floydiamarkv-byte.github.io/opencode-consumo/")
         QDesktopServices.openUrl(QUrl(url))
 
+    def _track_thread(self, worker: QThread) -> None:
+        """Retiene referencia al QThread hasta que Qt emita finished (evita SIGABRT)."""
+        self._threads.add(worker)
+        worker.finished.connect(lambda w=worker: self._retire_thread(w))
+
+    def _retire_thread(self, worker: QThread) -> None:
+        self._threads.discard(worker)
+        if self._status_worker is worker:
+            self._status_worker = None
+        if self._worker is worker:
+            self._worker = None
+            self._pump_queue()
+        worker.deleteLater()
+
     def _refresh(self, full: bool = False) -> None:
         if full and self._status_worker is None:
-            self._status_worker = _StatusWorker(self)
-            self._status_worker.rows.connect(self._on_rows)
-            self._status_worker.start()
+            w = _StatusWorker(self)
+            self._status_worker = w
+            self._track_thread(w)
+            w.rows.connect(self._on_rows)
+            w.start()
             return
         self._render()
 
     def _on_rows(self, rows: dict) -> None:
         self._rows = rows or {}
-        self._status_worker = None
         self._render()
 
     def shutdown(self) -> None:
-        if self._status_worker is not None:
-            self._status_worker.wait(3000)
-            self._status_worker = None
+        self._queue.clear()
+        for t in list(self._threads):
+            t.wait(3000)
+        self._threads.clear()
+        self._status_worker = None
+        self._worker = None
 
     def _render(self) -> None:
         doc = _load_ssot()
         agents = _agents(doc)
+        accounts = _accounts(doc)
         if not agents:
             self.master.setText("SSOT sin bloque agent_gears: ejecuta SCRIPTS/agent_gear.py")
             return
         mode = doc.get("mode_name") or doc.get("mode")
         tier = doc.get("active_tier") or "—"
         win = ((doc.get("subscription_pool") or {}).get("shared_windows_usd") or {})
+        v32_modes = ((doc.get("v32_canonical_modes") or {}).get("modes") or {})
+        small_m = doc.get("small_model") or "—"
+        v32_tag = f" · v32({len(v32_modes)} modos)" if v32_modes else ""
         self.master.setText(
-            f"modo global {mode} · tier {tier} · bolsa 5h ${win.get('5h','—')} / "
-            f"sem ${win.get('semanal','—')} / mes ${win.get('mensual','—')}"
+            f"modo global {mode} · tier {tier}{v32_tag} · small: {small_m} · "
+            f"bolsa 5h ${win.get('5h','—')} / sem ${win.get('semanal','—')} / mes ${win.get('mensual','—')}"
         )
         for agent, card in self._cards.items():
             spec = agents.get(agent)
             if spec:
-                card.set_state(spec, self._rows.get(agent))
+                card.set_state(spec, self._rows.get(agent), accounts)
             else:
                 card.pending.setText("sin marchas en SSOT")
                 card.btn.setEnabled(False)
-        drift = [a for a, r in self._rows.items() if not r.get("match")]
+        drift = [a for a, r in self._rows.items()
+                 if (not r.get("match")) or (not r.get("account_match", True))]
         self.status.setText(
             ("Todo alineado." if not drift else "Drift: " + ", ".join(drift))
             + "  · real=archivo (runtime requiere sonda C1: agent_gear status --live)"
         )
 
-    def _on_request(self, agent: str, gear: str) -> None:
-        if self._worker is not None:
+    def _pump_queue(self) -> None:
+        if self._worker is not None or not self._queue:
             return
-        self.status.setText(f"Aplicando {agent} → {gear}…")
-        self._worker = _GearWorker(agent, gear)
-        self._worker.done.connect(self._on_done)
-        self._worker.start()
+        kind, agent, target = self._queue.pop(0)
+        if kind == "gear":
+            self.status.setText(f"Aplicando {agent} → {target}…")
+            w = _GearWorker(agent, target, self)
+            self._worker = w
+            self._track_thread(w)
+            w.done.connect(self._on_done)
+            w.start()
+        elif kind == "account":
+            self.status.setText(f"Cambiando cuenta OpenCode Go de {agent} → {target}…")
+            w = _AccountWorker(agent, target, self)
+            self._worker = w
+            self._track_thread(w)
+            w.done.connect(self._on_account_done)
+            w.start()
+
+    def _on_request(self, agent: str, gear: str) -> None:
+        self._queue.append(("gear", agent, gear))
+        self._pump_queue()
+
+    def _on_account_request(self, agent: str, account: str) -> None:
+        self._queue.append(("account", agent, account))
+        self._pump_queue()
 
     def _on_done(self, code: int, out: str) -> None:
-        self._worker = None
         if code == 0:
             self.status.setText("Marcha aplicada.")
             self._refresh(full=True)
@@ -503,3 +713,15 @@ class TabHarnessLever(QWidget):
             self.status.setText("No se aplicó; el SSOT/config no cambió.")
         for card in self._cards.values():
             card.btn.setText("SOLO LECTURA" if not getattr(card, "_writable", False) else "APLICAR")
+
+    def _on_account_done(self, agent: str, account: str, code: int, out: str) -> None:
+        card = self._cards.get(agent)
+        if card is not None:
+            card.set_account_busy(False)
+        if code == 0:
+            self.status.setText(f"Cuenta OpenCode Go de {agent.upper()} → {account.upper()} aplicada.")
+            self._refresh(full=True)
+        else:
+            QMessageBox.critical(self, "Error al cambiar cuenta OpenCode Go", out or f"exit {code}")
+            self.status.setText("No se aplicó la cuenta; el SSOT/config no cambió.")
+            self._render()

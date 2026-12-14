@@ -1,0 +1,1 @@
+Bienvenido al arnés FloydIA versión treinta y dos. La novedad es que cada agente tiene su propia palanca de cambios: AGY, DSH, OpenCode y Hermes. La palanca lee el archivo único de verdad, escribe la configuración del agente y persiste la marcha con bloqueo, copia de seguridad y verificación.

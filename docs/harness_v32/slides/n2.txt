@@ -1,0 +1,1 @@
+Las marchas: NVIDIA FREE apunta al servidor local de NVIDIA, sin coste. OPENCODE usa DeepSeek flash en la suscripción de OpenCode. OPENCODE PRO usa DeepSeek pro para arquitectura. MINIMAX VISION, solo en OpenCode, sirve para interfaz y visión. AGY es de solo lectura porque va por la suscripción de Google. De fábrica, todo está en NVIDIA FREE.

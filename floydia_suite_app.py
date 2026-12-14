@@ -35,6 +35,7 @@ from theme import (
     COLOR_TEXT_MUTED, load_smooth_pixmap
 )
 from modules.state_store import atomic_read_json, atomic_write_json, utc_now_iso
+from modules._paths import resolve_state_dir
 from modules.sudo_manager import (
     get_sudo_mode, is_sudo_nopasswd_active,
     enable_sudo_nopasswd, disable_sudo_nopasswd
@@ -77,7 +78,9 @@ def _load_tab_class(index: int):
     module = importlib.import_module(module_name)
     return getattr(module, class_name)
 
-SESSION_STATE_FILE = os.path.join(SUITE_DIR, "cache", "session_state.json")
+STATE_DIR = resolve_state_dir()
+SESSION_STATE_FILE = os.path.join(STATE_DIR, "session_state.json")
+LEGACY_SESSION_STATE_FILE = os.path.join(SUITE_DIR, "cache", "session_state.json")
 
 
 class FloydIASuiteApp(QMainWindow):
@@ -415,6 +418,10 @@ class FloydIASuiteApp(QMainWindow):
         Tolerante a fallos: cualquier inconsistencia degrada a valores por defecto.
         """
         state = atomic_read_json(SESSION_STATE_FILE)
+        if not state and not os.environ.get("FLOYDIA_STATE_DIR", "").strip():
+            legacy = atomic_read_json(LEGACY_SESSION_STATE_FILE)
+            if legacy:
+                state = legacy
         if not state:
             return
 

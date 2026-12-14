@@ -1,5 +1,8 @@
 """Tests de tab_cleaner.py: allowlist anti-symlink y skip de Service Worker."""
+import hashlib
+import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -492,3 +495,191 @@ def test_chrome_158_local_state_and_hmac_safe_preferences(tmp_path):
     assert prefs_after["account_info"] == [{"email": "a@gmail.com"}]
     # Not in protection.macs -> sanitized
     assert "signin_scoped_device_id" not in prefs_after["google"]["services"]
+
+
+def test_worker_writes_start_and_final_journal(monkeypatch, tmp_path):
+    cfg = tmp_path / "cfg"
+    cache = tmp_path / "cache"
+    journal = tmp_path / "action_journal.jsonl"
+    _make_fake_profile(cfg, cache, "Default", with_bitwarden=True)
+
+    cat = tc.build_chromium_cleaner_category("google_chrome", "Google Chrome", "🌐", str(cfg), str(cache))
+    opt = next(o for o in cat.options if o.opt_id == "google_chrome__Default__history")
+
+    monkeypatch.setattr(tc, "CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(tc, "ACTION_JOURNAL_FILE", str(journal))
+
+    # auto_close_browsers=False: nunca toca los navegadores reales del operador
+    tc.CleanerWorker([opt], really_delete=True, auto_close_browsers=False).run()
+
+    entries = [json.loads(line) for line in journal.read_text().splitlines() if line.strip()]
+    actions = [e["action"] for e in entries]
+    assert "bleachbit_clean_start" in actions
+    assert "bleachbit_clean" in actions
+    final = next(e for e in entries if e["action"] == "bleachbit_clean")
+    assert "Archivos: 0" not in final["detail"]
+    assert not (cfg / "Default" / "History").exists()
+
+
+def test_matrix_cell_check_feeds_selection(monkeypatch, tmp_path):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    cfg = tmp_path / "cfg"
+    cache = tmp_path / "cache"
+    _make_fake_profile(cfg, cache, "Default", with_bitwarden=True)
+    cat = tc.build_chromium_cleaner_category("google_chrome", "Google Chrome", "🌐", str(cfg), str(cache))
+
+    monkeypatch.setattr(tc.TabCleaner, "init_categories", lambda self: setattr(self, "categories", [cat]))
+    widget = tc.TabCleaner()
+    # Columna 2 = Historial; marcar la celda debe propagar al árbol
+    widget.browser_table.item(0, 2).setCheckState(Qt.CheckState.Checked)
+
+    selected_ids = {o.opt_id for o in widget.get_selected_options()}
+    assert "google_chrome__Default__history" in selected_ids
+    widget.close()
+    assert app is not None
+
+
+def _write_prefs(profile, data):
+    (profile / "Preferences").write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_detect_history_sync_variants(tmp_path):
+    prof = tmp_path / "p"
+    prof.mkdir()
+    assert tc.detect_history_sync(str(prof), "chrome") == (False, "prefs_missing")
+
+    _write_prefs(prof, {"account_info": [{"email": "x"}],
+                        "sync": {"selected_types_per_account": {"h": {"sync.typed_urls": True}}}})
+    assert tc.detect_history_sync(str(prof), "chrome")[0] is True
+
+    _write_prefs(prof, {"account_info": [],
+                        "sync": {"selected_types_per_account": {"h": {"sync.typed_urls": True}}}})
+    assert tc.detect_history_sync(str(prof), "chrome") == (False, "chrome_no_account")
+
+    _write_prefs(prof, {"account_info": [{"email": "x"}], "sync": {"keep_everything_synced": True}})
+    assert tc.detect_history_sync(str(prof), "chrome")[0] is True
+
+    _write_prefs(prof, {"account_info": [{"email": "x"}],
+                        "sync": {"selected_types_per_account": {"h": {"sync.typed_urls": False}}}})
+    assert tc.detect_history_sync(str(prof), "chrome") == (False, "chrome_history_sync_off")
+
+    (prof / "Preferences").write_text("{bad", encoding="utf-8")
+    assert tc.detect_history_sync(str(prof), "chrome") == (False, "prefs_corrupt")
+
+    _write_prefs(prof, {"sync": {"has_setup_completed": True, "typed_urls": True}})
+    assert tc.detect_history_sync(str(prof), "brave")[0] is True
+
+    _write_prefs(prof, {"sync": {"has_setup_completed": False, "typed_urls": True}})
+    assert tc.detect_history_sync(str(prof), "brave") == (False, "brave_sync_not_configured")
+
+
+def test_state_dir_resolution(monkeypatch, tmp_path):
+    from modules._paths import resolve_state_dir
+
+    monkeypatch.setenv("FLOYDIA_STATE_DIR", str(tmp_path / "S"))
+    assert resolve_state_dir() == os.path.abspath(str(tmp_path / "S"))
+
+    monkeypatch.delenv("FLOYDIA_STATE_DIR", raising=False)
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "X"))
+    assert resolve_state_dir() == os.path.abspath(str(tmp_path / "X" / "floydia-suite"))
+
+
+def test_journal_writes_to_state_dir_and_reports_failure(monkeypatch, tmp_path):
+    journal = tmp_path / "j.jsonl"
+    monkeypatch.setattr(tc, "CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(tc, "ACTION_JOURNAL_FILE", str(journal))
+    assert tc.log_sre_action("x", "t", "ok") is True
+    assert journal.exists()
+
+    monkeypatch.setattr(tc, "ACTION_JOURNAL_FILE", str(tmp_path))  # es un directorio
+    assert tc.log_sre_action("y", "t", "ok") is False
+
+
+def test_history_sidecars_deleted_and_sync_warning_status(monkeypatch, tmp_path):
+    cfg = tmp_path / "cfg"
+    cache = tmp_path / "cache"
+    journal = tmp_path / "j.jsonl"
+    p = _make_fake_profile(cfg, cache, "Default", with_bitwarden=True)
+    for suffix in ("-wal", "-shm"):
+        (p / f"History{suffix}").write_text("x")
+    (p / "History-journal").write_text("x")
+    _write_prefs(p, {"account_info": [{"email": "u"}],
+                     "sync": {"selected_types_per_account": {"h": {"sync.typed_urls": True}}}})
+
+    cat = tc.build_chromium_cleaner_category("google_chrome", "Google Chrome", "🌐", str(cfg), str(cache))
+    opt = next(o for o in cat.options if o.opt_id == "google_chrome__Default__history")
+    monkeypatch.setattr(tc, "CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(tc, "ACTION_JOURNAL_FILE", str(journal))
+
+    summaries = []
+    worker = tc.CleanerWorker([opt], really_delete=True, auto_close_browsers=False)
+    worker.sig_finished.connect(lambda s: summaries.append(s))
+    worker.run()
+
+    for name in ("History", "History-wal", "History-shm", "History-journal"):
+        assert not (p / name).exists()
+
+    entries = [json.loads(l) for l in journal.read_text().splitlines() if l.strip()]
+    final = entries[-1]
+    assert final["result"] == "COMPLETED_WITH_WARNINGS"
+    assert str(p) in final["sync_warning_profiles"]
+    assert summaries and summaries[-1]["status"] == "COMPLETED_WITH_WARNINGS"
+
+
+def test_permission_error_degrades_status(monkeypatch, tmp_path):
+    cfg = tmp_path / "cfg"
+    cache = tmp_path / "cache"
+    journal = tmp_path / "j.jsonl"
+    p = _make_fake_profile(cfg, cache, "Default", with_bitwarden=False)
+    cat = tc.build_chromium_cleaner_category("brave_browser", "Brave Browser", "🦁", str(cfg), str(cache))
+    opt = next(o for o in cat.options if o.opt_id == "brave_browser__Default__history")
+
+    monkeypatch.setattr(tc, "CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(tc, "ACTION_JOURNAL_FILE", str(journal))
+    os.chmod(p, 0o555)
+    try:
+        tc.CleanerWorker([opt], really_delete=True, auto_close_browsers=False).run()
+    finally:
+        os.chmod(p, 0o755)
+
+    entries = [json.loads(l) for l in journal.read_text().splitlines() if l.strip()]
+    assert entries[-1]["result"] != "COMPLETED"
+
+
+def test_early_return_is_visible_in_ui(monkeypatch, tmp_path):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    cfg = tmp_path / "cfg"
+    cache = tmp_path / "cache"
+    _make_fake_profile(cfg, cache, "Default", with_bitwarden=True)
+    cat = tc.build_chromium_cleaner_category("google_chrome", "Google Chrome", "🌐", str(cfg), str(cache))
+
+    monkeypatch.setattr(tc.TabCleaner, "init_categories", lambda self: setattr(self, "categories", [cat]))
+    widget = tc.TabCleaner()
+    widget.select_history_presets()
+    monkeypatch.setattr(tc, "is_worker_running", lambda worker: True)
+    monkeypatch.setattr(tc.QMessageBox, "warning", lambda *a, **k: None)
+    monkeypatch.setattr(tc.QMessageBox, "information", lambda *a, **k: None)
+
+    widget._start_worker(really_delete=True)
+    assert "ya hay una limpieza" in widget.console.toPlainText().lower()
+    widget.close()
+    assert app is not None
+
+
+def test_source_copies_are_byte_identical():
+    root = Path(__file__).resolve().parents[1]
+    mirror = root.parents[1] / "PUBLIC_REPOS" / "floydia-suite-desktop"
+    if not mirror.is_dir():
+        pytest.skip("copia espejo ausente")
+    for rel in ("modules/tab_cleaner.py", "modules/_paths.py", "theme.py", "floydia_suite_app.py"):
+        a, b = root / rel, mirror / rel
+        if not b.exists():
+            pytest.skip(f"copia espejo incompleta: {rel}")
+        assert hashlib.sha256(a.read_bytes()).hexdigest() == hashlib.sha256(b.read_bytes()).hexdigest(), rel

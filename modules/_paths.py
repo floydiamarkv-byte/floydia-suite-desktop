@@ -120,3 +120,21 @@ def resolve_env_line():
         return _canon
     except Exception:
         return env_line
+
+
+#: Variable de entorno que fuerza el directorio de estado local (tests / operador).
+STATE_DIR_ENV_VAR = "FLOYDIA_STATE_DIR"
+
+
+def resolve_state_dir():
+    """Directorio de estado local FUERA de Dropbox (journal, session_state).
+
+    Orden: $FLOYDIA_STATE_DIR -> $XDG_STATE_HOME/floydia-suite -> ~/.local/state/floydia-suite.
+    Nunca devuelve una ruta dentro del arbol sincronizado por Dropbox.
+    """
+    override = os.environ.get(STATE_DIR_ENV_VAR, "").strip()
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
+    xdg = os.environ.get("XDG_STATE_HOME", "").strip()
+    base = xdg if xdg else os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.abspath(os.path.join(base, "floydia-suite"))

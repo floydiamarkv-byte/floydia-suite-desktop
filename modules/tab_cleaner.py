@@ -18,6 +18,7 @@ import sqlite3
 import fnmatch
 import tempfile
 import subprocess
+import traceback
 from typing import Dict, Any, List, Optional, Tuple, Set, Generator
 
 import psutil
@@ -34,13 +35,15 @@ from PyQt6.QtWidgets import (
 from theme import (
     COLOR_BG_DARK, COLOR_BG_CARD, COLOR_BG_ACTIVE, COLOR_BORDER, COLOR_PRIMARY_CYAN,
     COLOR_SECONDARY_BLUE, COLOR_SUCCESS, COLOR_DANGER, COLOR_WARNING,
-    COLOR_TEXT_MAIN, COLOR_TEXT_MUTED, CancellableThread, stop_worker, FlowLayout
+    COLOR_TEXT_MAIN, COLOR_TEXT_MUTED, CancellableThread, stop_worker, FlowLayout,
+    is_worker_running
 )
 
 
 from modules.sudo_manager import (
     get_sudo_mode, is_sudo_nopasswd_active, is_sudo_session_active
 )
+from modules._paths import resolve_state_dir
 
 
 def check_sudo_active() -> bool:
@@ -65,13 +68,20 @@ def find_workspace_root() -> str:
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 WORKSPACE_ROOT = os.environ.get("FLOYDIA_WORKSPACE", find_workspace_root())
-CACHE_DIR = os.path.join(WORKSPACE_ROOT, "cache")
-ACTION_JOURNAL_FILE = os.path.join(CACHE_DIR, "action_journal.jsonl")
+STATE_DIR = resolve_state_dir()
+CACHE_DIR = STATE_DIR
+ACTION_JOURNAL_FILE = os.path.join(STATE_DIR, "action_journal.jsonl")
 
 
-def log_sre_action(action: str, target: Any, result: str, duration_ms: int = 0, detail: str = "") -> None:
+def log_sre_action(
+    action: str,
+    target: Any,
+    result: str,
+    duration_ms: int = 0,
+    detail: str = "",
+    extra: Optional[Dict[str, Any]] = None,
+) -> bool:
     """Registra una acción estructurada en el Action Journal para auditoría."""
-    os.makedirs(CACHE_DIR, exist_ok=True)
     entry = {
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "module": "tab_cleaner_bleachbit",
@@ -82,11 +92,20 @@ def log_sre_action(action: str, target: Any, result: str, duration_ms: int = 0, 
         "duration_ms": duration_ms,
         "detail": detail
     }
+    if extra:
+        entry.update(extra)
     try:
+        os.makedirs(CACHE_DIR, exist_ok=True)
         with open(ACTION_JOURNAL_FILE, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
+        return True
+    except Exception as exc:
+        print(
+            f"[tab_cleaner] ACTION JOURNAL WRITE FAILED ({ACTION_JOURNAL_FILE}): {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return False
 
 
 def format_bytes(b: int) -> str:
@@ -99,6 +118,102 @@ def format_bytes(b: int) -> str:
         return f"{b / (1024 * 1024):.2f} MB"
     else:
         return f"{b / (1024 * 1024 * 1024):.2f} GB"
+
+
+# ── 2.0 DETECCIÓN DE SINCRONIZACIÓN DE HISTORIAL (Chrome / Brave) ──────────────
+BROWSER_CONFIG_BASES = {
+    "google_chrome": "~/.config/google-chrome",
+    "brave_browser": "~/.config/BraveSoftware/Brave-Browser",
+}
+_CAT_TO_BROWSER = {"google_chrome": "chrome", "brave_browser": "brave"}
+
+
+def detect_history_sync(profile_dir: str, browser: str) -> Tuple[bool, str]:
+    """
+    Detecta si el perfil sincroniza el historial. Nunca lanza ni modifica Preferences.
+    Devuelve (activo, motivo).
+    """
+    prefs_path = os.path.join(profile_dir, "Preferences")
+    if not os.path.isfile(prefs_path):
+        return False, "prefs_missing"
+    try:
+        with open(prefs_path, "r", encoding="utf-8", errors="ignore") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return False, "prefs_corrupt"
+    if not isinstance(data, dict):
+        return False, "prefs_invalid_root"
+
+    sync = data.get("sync")
+    if not isinstance(sync, dict):
+        return False, "sync_section_missing"
+
+    if browser == "chrome":
+        accounts = data.get("account_info")
+        if not isinstance(accounts, list) or not accounts:
+            return False, "chrome_no_account"
+        per_account = sync.get("selected_types_per_account")
+        if isinstance(per_account, dict):
+            for cfg in per_account.values():
+                if isinstance(cfg, dict) and (
+                    cfg.get("sync.typed_urls") is True or cfg.get("sync.history") is True
+                ):
+                    return True, "chrome_selected_types_per_account"
+        if (
+            sync.get("keep_everything_synced") is True
+            or sync.get("typed_urls") is True
+            or sync.get("history") is True
+        ):
+            return True, "chrome_legacy_sync"
+        return False, "chrome_history_sync_off"
+
+    if browser == "brave":
+        setup_done = (
+            sync.get("initial_sync_feature_setup_complete") is True
+            or sync.get("has_setup_completed") is True
+        )
+        if not setup_done:
+            return False, "brave_sync_not_configured"
+        if (
+            sync.get("keep_everything_synced") is True
+            or sync.get("typed_urls") is True
+            or sync.get("history") is True
+        ):
+            return True, "brave_sync_active"
+        return False, "brave_history_sync_off"
+
+    return False, "unsupported_browser"
+
+
+def _option_profile(opt_id: str) -> Optional[Tuple[str, str]]:
+    """(browser, profile_dir) a partir de un opt_id de perfil, o None."""
+    parts = opt_id.split("__")
+    if len(parts) < 3:
+        return None
+    cat_id, folder = parts[0], parts[1]
+    browser = _CAT_TO_BROWSER.get(cat_id)
+    base = BROWSER_CONFIG_BASES.get(cat_id)
+    if not browser or not base:
+        return None
+    return browser, os.path.join(os.path.expanduser(base), folder)
+
+
+def history_sync_warnings(selected_options: List["CleanerOption"]) -> List[str]:
+    """Perfiles cuyo historial se restaurará por Sync (history marcado, sin Logout)."""
+    if any(opt.opt_id.endswith("__google_logout") for opt in selected_options):
+        return []
+    warnings: List[str] = []
+    for opt in selected_options:
+        if not opt.opt_id.endswith("__history"):
+            continue
+        prof = _option_profile(opt.opt_id)
+        browser = getattr(opt, "browser", "") or (prof[0] if prof else "")
+        profile_dir = getattr(opt, "profile_dir", "") or (prof[1] if prof else "")
+        if not browser or not profile_dir:
+            continue
+        if detect_history_sync(profile_dir, browser)[0] and profile_dir not in warnings:
+            warnings.append(profile_dir)
+    return warnings
 
 
 # ── 2. ALLOWLIST INMUTABLE DE SEGURIDAD (BITWARDEN & EXTENSIONES) ──────────────
@@ -317,12 +432,18 @@ class ActionDelete(BleachAction):
                     if os.path.isfile(p) or os.path.islink(p):
                         try:
                             os.remove(p)
-                            yield (size, p, "DELETED")
+                            if os.path.exists(p):
+                                yield (0, p, "ERROR: sigue en disco tras unlink")
+                            else:
+                                yield (size, p, "DELETED")
                         except PermissionError:
                             if use_sudo:
                                 res = _run_sudo(["sudo", "-n", "rm", "-f", p])
                                 if res.returncode == 0:
-                                    yield (size, p, "DELETED (sudo)")
+                                    if os.path.exists(p):
+                                        yield (0, p, "ERROR: sigue en disco tras sudo rm")
+                                    else:
+                                        yield (size, p, "DELETED (sudo)")
                                 else:
                                     yield (0, p, "PERMISSION_DENIED")
                             else:
@@ -891,7 +1012,9 @@ class CleanerOption:
         actions: List[BleachAction],
         default_checked: bool = True,
         is_warning: bool = False,
-        warning_msg: str = ""
+        warning_msg: str = "",
+        profile_dir: str = "",
+        browser: str = "",
     ):
         self.opt_id = opt_id
         self.label = label
@@ -900,6 +1023,8 @@ class CleanerOption:
         self.default_checked = default_checked
         self.is_warning = is_warning
         self.warning_msg = warning_msg
+        self.profile_dir = profile_dir
+        self.browser = browser
 
 
 class CleanerCategory:
@@ -1039,6 +1164,7 @@ def build_chromium_cleaner_category(
         dn = p["display_name"]
         cp = p["config_path"]
         cached = p["cache_path"]
+        profile_option_idx = len(cat.options)
 
         # 2.1 Caché Web Principal & Code Cache
         web_cache_actions = [
@@ -1194,6 +1320,10 @@ def build_chromium_cleaner_category(
             is_warning=True,
             warning_msg="Limpia solo cachés temporales de plugins; Bitwarden y sesiones 2FA siguen protegidos."
         ))
+
+        for _opt in cat.options[profile_option_idx:]:
+            _opt.profile_dir = cp
+            _opt.browser = _CAT_TO_BROWSER.get(cat_id, "")
 
     return cat
 
@@ -1381,6 +1511,8 @@ class CleanerWorker(CancellableThread):
         self.total_files = 0
         self.total_errors = 0
         self.total_protected = 0
+        self.blocked_browsers: Set[str] = set()
+        self.sync_warning_profiles: List[str] = history_sync_warnings(selected_options)
 
     _BROWSER_BINARIES = {
         "chrome": frozenset({"chrome", "google-chrome", "google-chrome-stable"}),
@@ -1423,17 +1555,57 @@ class CleanerWorker(CancellableThread):
         return found
 
     def run(self):
+        """Garantiza cierre + journal incluso ante una excepción fatal del worker."""
+        try:
+            self._run_clean()
+        except Exception as exc:
+            tb = traceback.format_exc()
+            self.total_errors += 1
+            self.sig_log.emit(f"❌ Excepción fatal en CleanerWorker: {exc}", "error")
+            print(tb, file=sys.stderr, flush=True)
+            log_sre_action(
+                action="bleachbit_clean_failed" if self.really_delete else "bleachbit_preview_failed",
+                target=f"{len(self.selected_options)} opciones",
+                result="FAILED",
+                detail=tb[-1500:],
+                extra={"status": "FAILED", "errors": self.total_errors},
+            )
+            self.sig_finished.emit({
+                "mode": "real" if self.really_delete else "preview",
+                "status": "FAILED",
+                "total_bytes": self.total_bytes,
+                "total_files": self.total_files,
+                "total_errors": self.total_errors,
+                "total_protected": self.total_protected,
+                "sync_warning_profiles": list(self.sync_warning_profiles),
+                "blocked_browsers": sorted(self.blocked_browsers),
+                "duration_ms": 0,
+                "cancelled": False,
+            })
+
+    def _run_clean(self):
         mode_str = "LIMPIEZA REAL" if self.really_delete else "VISTA PREVIA / DRY-RUN"
         sudo_tag = " [MODO SUDO]" if self.use_sudo else ""
         self.sig_log.emit(f"🚀 Iniciando {mode_str}{sudo_tag} con {len(self.selected_options)} opciones seleccionadas...", "header")
         start_time = time.time()
+        start_ok = log_sre_action(
+            action="bleachbit_clean_start" if self.really_delete else "bleachbit_preview_start",
+            target=f"{len(self.selected_options)} opciones",
+            result="STARTED",
+            detail="IDs: " + ", ".join(opt.opt_id for opt in self.selected_options)[:1800],
+        )
+        if not start_ok:
+            self.sig_log.emit(
+                "⚠️ No se pudo escribir el journal de inicio; el resultado podría no quedar auditado.",
+                "warning",
+            )
 
         # Contar total de acciones para la barra de progreso
         total_actions = sum(len(opt.actions) for opt in self.selected_options)
         current_action_idx = 0
 
         # Verificar o cerrar únicamente los navegadores marcados antes de limpiar
-        blocked_browsers: Set[str] = set()
+        blocked_browsers = self.blocked_browsers
         if self.really_delete:
             targets = self._target_browsers()
             running_by_browser = self._find_running_browsers(targets)
@@ -1505,9 +1677,11 @@ class CleanerWorker(CancellableThread):
                 self.sig_progress.emit(current_action_idx, max(1, total_actions))
 
                 try:
+                    processed = 0
                     for bytes_freed, path, status in action.execute(self.really_delete, use_sudo=self.use_sudo):
                         if self.is_cancelled():
                             break
+                        processed += 1
 
                         if status == "PROTECTED":
                             self.total_protected += 1
@@ -1532,31 +1706,81 @@ class CleanerWorker(CancellableThread):
                 except Exception as exc:
                     self.total_errors += 1
                     self.sig_log.emit(f"  ❌ Excepción en acción: {exc}", "error")
+                if processed == 0:
+                    self.sig_log.emit(f"  ↪ {action.description}: 0 rutas resueltas", "info")
 
             self.sig_stats.emit(self.total_bytes, self.total_files, self.total_errors, self.total_protected)
 
         duration_ms = int((time.time() - start_time) * 1000)
+        if self.is_cancelled():
+            status = "CANCELLED"
+        elif self.really_delete and (
+            self.total_errors > 0
+            or self.blocked_browsers
+            or self.sync_warning_profiles
+            or self.total_files == 0
+        ):
+            status = "COMPLETED_WITH_WARNINGS"
+        else:
+            status = "COMPLETED"
+
         summary = {
             "mode": "real" if self.really_delete else "preview",
+            "status": status,
             "total_bytes": self.total_bytes,
             "total_files": self.total_files,
             "total_errors": self.total_errors,
             "total_protected": self.total_protected,
+            "sync_warning_profiles": list(self.sync_warning_profiles),
+            "blocked_browsers": sorted(self.blocked_browsers),
             "duration_ms": duration_ms,
             "cancelled": self.is_cancelled()
         }
 
         # Registrar en Action Journal SRE
-        log_sre_action(
+        journal_ok = log_sre_action(
             action="bleachbit_clean" if self.really_delete else "bleachbit_preview",
             target=f"{len(self.selected_options)} opciones",
-            result="COMPLETED" if not self.is_cancelled() else "CANCELLED",
+            result=status,
             duration_ms=duration_ms,
-            detail=f"Liberados: {format_bytes(self.total_bytes)}, Archivos: {self.total_files}, Errores: {self.total_errors}, Protegidos: {self.total_protected}"
+            detail=f"Liberados: {format_bytes(self.total_bytes)}, Archivos: {self.total_files}, Errores: {self.total_errors}, Protegidos: {self.total_protected}",
+            extra={
+                "status": status,
+                "deleted_files": self.total_files,
+                "protected_skipped": self.total_protected,
+                "blocked_browsers": sorted(self.blocked_browsers),
+                "sync_warning_profiles": list(self.sync_warning_profiles),
+                "errors": self.total_errors,
+            },
         )
+        if not journal_ok:
+            self.sig_log.emit(
+                "⚠️ No se pudo escribir action_journal.jsonl; el resultado no quedó auditado.",
+                "warning",
+            )
+
+        if status == "COMPLETED_WITH_WARNINGS":
+            if self.sync_warning_profiles:
+                self.sig_log.emit(
+                    "⚠️ Chrome Sync restaurará el historial al reabrir en: "
+                    + ", ".join(os.path.basename(p) for p in self.sync_warning_profiles)
+                    + ". Marca Logout o desactiva la sincronización de historial para que no vuelva.",
+                    "warning",
+                )
+            if self.blocked_browsers:
+                self.sig_log.emit(
+                    "⚠️ Navegador(es) no cerrado(s), se omitió su limpieza: "
+                    + ", ".join(sorted(self.blocked_browsers)),
+                    "warning",
+                )
+            if self.total_files == 0:
+                self.sig_log.emit(
+                    "⚠️ 0 archivos borrados pese a haber opciones seleccionadas.",
+                    "warning",
+                )
 
         final_msg = (
-            f"✅ {mode_str} COMPLETADA en {duration_ms / 1000:.2f}s | "
+            f"✅ {mode_str} {status} en {duration_ms / 1000:.2f}s | "
             f"Espacio: {format_bytes(self.total_bytes)} | "
             f"Archivos: {self.total_files} | "
             f"Bóvedas/Extensiones Protegidas: {self.total_protected}"
@@ -2575,11 +2799,11 @@ class TabCleaner(QWidget):
             if reply != QMessageBox.StandardButton.Yes:
                 return
 
-        if self.worker and self.worker.isRunning():
+        if is_worker_running(self.worker):
             QMessageBox.warning(self, "Ocupado", "Hay una tarea de limpieza en ejecución. Espera a que termine.")
             return
 
-        if self.script_worker and self.script_worker.isRunning():
+        if is_worker_running(self.script_worker):
             return
 
         self.btn_preview.setEnabled(False)
@@ -2610,16 +2834,26 @@ class TabCleaner(QWidget):
     def run_clean(self):
         selected = self.get_selected_options()
         if not selected:
+            self.append_log("⚠️ Ejecutar Limpieza: no hay opciones seleccionadas.", "warning")
             QMessageBox.information(self, "Sin Selección", "Por favor selecciona al menos una opción para limpiar.")
             return
 
         sudo_note = "\n🔑 Modo Sudo: ACTIVO (Operaciones privilegiadas permitidas)." if self.chk_sudo.isChecked() else "\n🛡️ Modo Sudo: INACTIVO (Solo permisos de usuario normal)."
+        sync_note = ""
+        sync_profiles = history_sync_warnings(selected)
+        if sync_profiles:
+            names = ", ".join(os.path.basename(p) for p in sync_profiles)
+            sync_note = (
+                f"\n\n⚠️ AVISO: Historial marcado sin Logout y Chrome Sync activo en: {names}.\n"
+                "El historial se borrará en disco, pero Chrome puede restaurarlo al reabrir. "
+                "Marca Logout o desactiva la sincronización de historial para un borrado permanente."
+            )
 
         # Confirmación de Seguridad
         reply = QMessageBox.question(
             self,
             "Confirmar Limpieza",
-            f"¿Deseas proceder con la limpieza real de {len(selected)} opciones seleccionadas?{sudo_note}\n\n"
+            f"¿Deseas proceder con la limpieza real de {len(selected)} opciones seleccionadas?{sudo_note}{sync_note}\n\n"
             "🛡️ Las extensiones y las credenciales de Bitwarden están protegidas y no serán modificadas.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes
@@ -2630,10 +2864,13 @@ class TabCleaner(QWidget):
     def _start_worker(self, really_delete: bool):
         selected = self.get_selected_options()
         if not selected:
+            self.append_log("⚠️ Inicio de limpieza abortado: selección vacía.", "warning")
             QMessageBox.information(self, "Sin Selección", "Por favor selecciona al menos una opción en el árbol.")
             return
 
-        if self.worker and self.worker.isRunning():
+        if is_worker_running(self.worker):
+            self.append_log("⚠️ Inicio de limpieza abortado: ya hay una limpieza en ejecución.", "warning")
+            QMessageBox.warning(self, "Ocupado", "Hay una tarea de limpieza en ejecución. Espera a que termine.")
             return
 
         use_sudo = self.chk_sudo.isChecked()
@@ -2664,11 +2901,11 @@ class TabCleaner(QWidget):
         self.worker.start()
 
     def cancel_operation(self):
-        if self.worker and self.worker.isRunning():
+        if is_worker_running(self.worker):
             self.append_log("⏳ Solicitando cancelación ordenada del worker...", "warning")
             self.worker.cancel()
             self.btn_cancel.setEnabled(False)
-        if self.script_worker and self.script_worker.isRunning():
+        if is_worker_running(self.script_worker):
             self.append_log("⏳ Solicitando cancelación del script...", "warning")
             self.script_worker.cancel()
             self.btn_cancel.setEnabled(False)
@@ -2694,6 +2931,14 @@ class TabCleaner(QWidget):
         self._update_kpi(self.kpi_files, f"{summary['total_files']:,}")
         self._update_kpi(self.kpi_errors, str(summary["total_errors"]))
         self._update_kpi(self.kpi_protected, f"{summary['total_protected']} Bóvedas OK")
+        status = summary.get("status", "")
+        if status == "COMPLETED_WITH_WARNINGS":
+            self.append_log(
+                "⚠️ Limpieza completada CON ADVERTENCIAS: revisa el panel (Sync puede restaurar historial o hay navegador bloqueado).",
+                "warning",
+            )
+        elif status == "FAILED":
+            self.append_log("❌ La limpieza falló; el detalle quedó en el journal.", "error")
         self._refresh_browser_proc_badge()
 
     # ── PERSISTENCIA DE SESIÓN & SHUTDOWN ─────────────────────────────────────
@@ -2739,9 +2984,9 @@ class TabCleaner(QWidget):
 
     def shutdown(self):
         """Detiene ordenadamente los workers si están en ejecución."""
-        if self.worker and self.worker.isRunning():
+        if is_worker_running(self.worker):
             stop_worker(self.worker)
             self.worker = None
-        if self.script_worker and self.script_worker.isRunning():
+        if is_worker_running(self.script_worker):
             stop_worker(self.script_worker)
             self.script_worker = None

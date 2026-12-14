@@ -1,0 +1,1 @@
+Qué motor usar: NVIDIA local primero, para volumen y tareas normales, porque es gratis. Si falla o necesitas visión fiable, OpenCode Flash. Para arquitectura y decisiones críticas, DeepSeek Pro. Para interfaz y visión, MiniMax. Gemini por la suscripción de Google para revisión visual. Qwen como respaldo de visión.

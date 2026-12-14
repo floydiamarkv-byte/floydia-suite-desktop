@@ -1,0 +1,1 @@
+Las prioridades: el modo activo es NIM primero, que empieza gratis y solo salta a OpenCode si falla. El enrutado ordena por dificultad y luego baja de modelos. Hay candados: árbol git sucio obliga a solo lectura; los modelos caros tienen un cupo del treinta por ciento; una tarea con imagen exige visión; y el escalado a modelos de pago necesita tu llave temporal.
