@@ -7,7 +7,7 @@
 [![Code Style: Clean](https://img.shields.io/badge/architecture-P0%20Hardened-brightgreen.svg)]()
 [![CI](https://github.com/floydiamarkv-byte/floydia-suite-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/floydiamarkv-byte/floydia-suite-desktop/actions/workflows/ci.yml)
 [![gitleaks](https://img.shields.io/badge/secret%20scan-gitleaks-passing-brightgreen.svg)](https://github.com/gitleaks/gitleaks)
-[![Tests](https://img.shields.io/badge/tests-51%20pytest-informational.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-116%20pytest-informational.svg)](tests/)
 [![Code of Conduct](https://img.shields.io/badge/contributions-welcome-blue.svg)](CONTRIBUTING.md)
 [![Security](https://img.shields.io/badge/security-policy-blue.svg)](SECURITY.md)
 
@@ -154,6 +154,12 @@ QT_QPA_PLATFORM=offscreen python3 -m pytest tests/ -v
 ```
 
 La suite corre **headless** (`QT_QPA_PLATFORM=offscreen`) y debe terminar con exit code 0. CI ejecuta la matriz Python 3.10 → 3.13.
+
+> ⚠️ **Si `TMPDIR` apunta dentro de `~/.hermes`, `~/.ssh`, `~/.secrets` o `~/.config/{opencode,Bitwarden}`**, la suite fallará en falso: el cleaner protege esas raíces por diseño (allowlist inmutable) y los fixtures de `tmp_path` quedarían dentro de una ruta protegida. Ejecuta con un tmp fuera de esas raíces:
+>
+> ```bash
+> TMPDIR=/tmp QT_QPA_PLATFORM=offscreen python3 -m pytest tests/ -q
+> ```
 
 ---
 
