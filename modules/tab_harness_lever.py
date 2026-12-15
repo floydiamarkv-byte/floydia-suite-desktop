@@ -639,12 +639,27 @@ class TabHarnessLever(QWidget):
         self._render()
 
     def shutdown(self) -> None:
+        if hasattr(self, "_timer") and self._timer is not None:
+            self._timer.stop()
         self._queue.clear()
         for t in list(self._threads):
             t.wait(3000)
         self._threads.clear()
         self._status_worker = None
         self._worker = None
+
+    def wait_for_shutdown(self, timeout_ms: int = 2000) -> bool:
+        if hasattr(self, "_timer") and self._timer is not None:
+            self._timer.stop()
+        self._queue.clear()
+        for t in list(self._threads):
+            t.wait(timeout_ms)
+        still_running = any(t.isRunning() for t in list(self._threads))
+        if not still_running:
+            self._threads.clear()
+            self._status_worker = None
+            self._worker = None
+        return not still_running
 
     def _render(self) -> None:
         doc = _load_ssot()

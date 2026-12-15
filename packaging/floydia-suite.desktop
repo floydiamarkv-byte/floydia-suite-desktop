@@ -2,7 +2,7 @@
 Type=Application
 Name=FloydIA Suite 2.0
 GenericName=Centro de Comando SRE y Telemetría IA
-Comment=Centro unificado de comando SRE y telemetría IA (7 pestañas)
+Comment=Centro unificado de comando SRE y telemetría IA (13 pestañas)
 Exec=floydia-suite
 Icon=floydia-suite
 Terminal=false

@@ -20,9 +20,12 @@ modules:
         url: https://github.com/floydiamarkv-byte/floydia-suite-desktop.git
         branch: main
     build-commands:
-      - install -d /app/bin /app/share/floydia-suite/modules
+      - install -d /app/bin /app/share/floydia-suite/modules/miniapps
       - cp -r floydia_suite_app.py theme.py requirements.txt README.md /app/share/floydia-suite/
+      - install -Dm755 run.sh /app/share/floydia-suite/run.sh
       - cp -r modules/*.py /app/share/floydia-suite/modules/
+      - cp -r modules/miniapps/*.py /app/share/floydia-suite/modules/miniapps/
+      - cp -r assets /app/share/floydia-suite/ 2>/dev/null || true
       - cp packaging/floydia-suite.desktop /app/share/floydia-suite/
       - cp assets/icon.png /app/share/floydia-suite/ 2>/dev/null || true
       - install -Dm755 packaging/flatpak-launcher.sh /app/bin/floydia-suite

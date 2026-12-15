@@ -23,6 +23,8 @@ rm -rf "$APPDIR" build/dist
 mkdir -p "$APPDIR/usr/src/floydia-suite" "$APPDIR/usr/bin"
 
 cp -r floydia_suite_app.py theme.py requirements.txt README.md "$APPDIR/usr/src/floydia-suite/"
+cp run.sh "$APPDIR/usr/src/floydia-suite/"
+chmod +x "$APPDIR/usr/src/floydia-suite/run.sh"
 cp -r modules "$APPDIR/usr/src/floydia-suite/"
 cp -r assets "$APPDIR/usr/src/floydia-suite/" 2>/dev/null || true
 cp packaging/floydia-suite.desktop "$APPDIR/floydia-suite.desktop"

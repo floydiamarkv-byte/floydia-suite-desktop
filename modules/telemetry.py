@@ -14,7 +14,7 @@ import json
 import os
 import sqlite3
 import time
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 TELEMETRY_DB = os.environ.get(
     "FLOYDIA_TELEMETRY_DB",
@@ -31,7 +31,15 @@ _ACTION_DEFAULT_PATH = os.path.join(
 
 
 from contextlib import contextmanager
+from modules._paths import resolve_state_dir
 from modules.state_store import sanitize_sensitive_text
+
+
+def _default_action_journal_path() -> str:
+    state_journal = os.path.join(resolve_state_dir(), "action_journal.jsonl")
+    if os.path.exists(state_journal):
+        return state_journal
+    return _ACTION_DEFAULT_PATH
 
 
 @contextmanager
@@ -97,9 +105,9 @@ def init_db() -> None:
             pass
 
 
-def ingest_action_journal(log_path: str = None) -> Dict[str, int]:
+def ingest_action_journal(log_path: Optional[str] = None) -> Dict[str, int]:
     """Lee action_journal.jsonl y sincroniza solo los registros nuevos a SQLite."""
-    log_path = log_path or _ACTION_DEFAULT_PATH
+    log_path = log_path or _default_action_journal_path()
     if not os.path.exists(log_path):
         return {"ingested": 0}
     init_db()

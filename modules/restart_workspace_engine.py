@@ -312,12 +312,14 @@ def execute_reboot_node(
     elif n_type == "tplink":
         try:
             log(f"Enviando solicitud de reinicio a TP-Link AP ({ip})...", "INFO")
-            ssh_cmd = _build_ssh_base(user, ip, pwd, timeout_sec=4) + [f"{user}@{ip}", "reboot || /sbin/reboot"]
+            ssh_base, extra_env = _build_ssh_base(user, ip, pwd, timeout_sec=4)
+            ssh_cmd = ssh_base + [f"{user}@{ip}", "reboot || /sbin/reboot"]
+            sub_env = {**clean_env, **extra_env}
             
             if _cancelled():
                 log(f"Reinicio cancelado antes de ejecutar en {n_name}.", "WARN")
                 return False, "Cancelado por el usuario"
-            proc = subprocess.Popen(ssh_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=clean_env)
+            proc = subprocess.Popen(ssh_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=sub_env)
             try:
                 proc.communicate(timeout=5)
                 log(f"Señal de reinicio enviada a TP-Link AP ({ip}).", "SUCCESS")

@@ -50,18 +50,19 @@ jobs:
           done
           ldconfig -p | grep -E "libEGL\.so\.1|libGL\.so\.1" | head -2 || true
 
-      - name: Compilación (py_compile)
-        run: python -m py_compile floydia_suite_app.py theme.py modules/*.py
+      - name: Compilación (compileall)
+        run: python -m compileall -q floydia_suite_app.py theme.py modules tests
 
       - name: Tests (pytest)
         env:
+          TMPDIR: /tmp
           QT_QPA_PLATFORM: offscreen
           FLOYDIA_TELEMETRY_DB: /tmp/floydia-ci/telemetry.db
         run: python -m pytest tests/ -v --tb=short
 
       - name: "Guard: sin rutas absolutas de usuario (codigo de produccion)"
         run: |
-          if git grep -nE '/home/[A-Za-z0-9_.-]+/|Dropbox/ANTIGRAVITY_PROJECTS' -- modules/ theme.py floydia_suite_app.py; then
+          if git grep -nE '/home/[A-Za-z0-9_.-]+/|Dropbox/ANTIGRAVITY_PROJECTS' -- modules/ theme.py floydia_suite_app.py packaging/ install.sh run.sh; then
             echo "::error::Rutas absolutas de usuario en código de producción. Usa modules/_paths.py (FLOYDIA_WORKSPACE + upward search)."
             exit 1
           fi

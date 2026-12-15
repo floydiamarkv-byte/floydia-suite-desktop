@@ -438,16 +438,35 @@ class ProcessActionWorker(CancellableThread):
             self.action_finished.emit(f"💀 Se terminaron {killed} procesos de forma segura.")
 
         elif self.action_type == "restart_service":
+            failures: List[str] = []
             for pid in self.targets:
                 if self.is_cancelled():
                     break
                 name = self.extra.get(pid, "").lower()
-                if "syncthing" in name:
-                    subprocess.run(["systemctl", "--user", "restart", "syncthing.service"], capture_output=True, text=True, check=False)
-                elif "networkmanager" in name:
-                    subprocess.run(["sudo", "systemctl", "restart", "NetworkManager"], capture_output=True, text=True, check=False)
-            log_sre_action("restart_service", self.targets, "completed")
-            self.action_finished.emit("🔄 Servicios reiniciados.")
+                try:
+                    if "syncthing" in name:
+                        res = subprocess.run(
+                            ["systemctl", "--user", "restart", "syncthing.service"],
+                            capture_output=True, text=True, check=False, timeout=15
+                        )
+                        if res.returncode != 0:
+                            failures.append(f"syncthing:rc={res.returncode}")
+                    elif "networkmanager" in name:
+                        res = subprocess.run(
+                            ["sudo", "-n", "systemctl", "restart", "NetworkManager"],
+                            capture_output=True, text=True, check=False, timeout=15
+                        )
+                        if res.returncode != 0:
+                            failures.append(f"NetworkManager:rc={res.returncode}")
+                except subprocess.TimeoutExpired:
+                    failures.append(f"{name or pid}:timeout")
+            if failures:
+                detail = "; ".join(failures)
+                log_sre_action("restart_service", self.targets, "warning", detail=detail)
+                self.action_finished.emit(f"⚠ Servicios reiniciados con avisos: {detail}")
+            else:
+                log_sre_action("restart_service", self.targets, "completed")
+                self.action_finished.emit("🔄 Servicios reiniciados.")
 
 
 class TabOptimizer(QWidget):

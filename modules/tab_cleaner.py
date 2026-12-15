@@ -417,11 +417,11 @@ class ActionDelete(BleachAction):
                 yield (0, p, "OUT_OF_SCOPE")
                 continue
 
+            size = 0
             try:
                 if not os.path.exists(p):
                     continue
 
-                size = 0
                 if os.path.isfile(p) or os.path.islink(p):
                     try:
                         size = os.path.getsize(p)
@@ -510,11 +510,12 @@ class ActionTrashMounts(BleachAction):
                 res = subprocess.run(
                     ["timeout", "1.5s", "test", "-d", mount_path],
                     capture_output=True,
-                    check=False
+                    check=False,
+                    timeout=4,
                 )
                 if res.returncode == 0:
                     mounts.append(mount_path)
-            except Exception:
+            except (subprocess.TimeoutExpired, Exception):
                 pass
         return mounts
 
@@ -524,11 +525,11 @@ class ActionTrashMounts(BleachAction):
             for pattern in [".recycle", ".Trash-*"]:
                 try:
                     cmd = ["timeout", "2s", "find", mount, "-maxdepth", "1", "-name", pattern]
-                    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                    res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=5)
                     if res.returncode != 0:
                         continue
                     trash_paths = [line.strip() for line in res.stdout.strip().split("\n") if line.strip()]
-                except Exception:
+                except (subprocess.TimeoutExpired, Exception):
                     continue
 
                 for tpath in trash_paths:
@@ -542,17 +543,21 @@ class ActionTrashMounts(BleachAction):
                         du_cmd = ["timeout", "3s", "du", "-sb", tpath]
                         if use_sudo:
                             du_cmd = ["sudo", "-n"] + du_cmd
-                        du_res = subprocess.run(du_cmd, capture_output=True, text=True, check=False)
+                        du_res = subprocess.run(du_cmd, capture_output=True, text=True, check=False, timeout=6)
                         if du_res.returncode == 0 and du_res.stdout.strip():
                             size = int(du_res.stdout.strip().split()[0])
-                    except Exception:
+                    except (subprocess.TimeoutExpired, Exception):
                         size = 0
 
                     if really_delete:
                         deleted = False
                         if use_sudo:
                             del_cmd = ["sudo", "-n", "timeout", "5s", "rm", "-rf", tpath]
-                            del_res = subprocess.run(del_cmd, capture_output=True, text=True, check=False)
+                            try:
+                                del_res = subprocess.run(del_cmd, capture_output=True, text=True, check=False, timeout=8)
+                            except subprocess.TimeoutExpired:
+                                yield (0, tpath, "ERROR (sudo: timeout)")
+                                continue
                             if del_res.returncode == 0:
                                 deleted = True
                                 yield (size, tpath, "DELETED (sudo)")
@@ -1676,8 +1681,8 @@ class CleanerWorker(CancellableThread):
                 current_action_idx += 1
                 self.sig_progress.emit(current_action_idx, max(1, total_actions))
 
+                processed = 0
                 try:
-                    processed = 0
                     for bytes_freed, path, status in action.execute(self.really_delete, use_sudo=self.use_sudo):
                         if self.is_cancelled():
                             break
@@ -2742,13 +2747,22 @@ class TabCleaner(QWidget):
             )
             if ok and pwd:
                 try:
-                    p = subprocess.run(["sudo", "-S", "-v"], input=(pwd + "\n").encode(), capture_output=True, check=False)
+                    p = subprocess.run(
+                        ["sudo", "-S", "-v"],
+                        input=(pwd + "\n").encode(),
+                        capture_output=True,
+                        check=False,
+                        timeout=10,
+                    )
                     if p.returncode == 0:
                         self.sync_sudo_status_from_system()
                         self.append_log("🔑 Modo Sudo autenticado con éxito vía sudo -v.", "success")
                     else:
                         QMessageBox.warning(self, "Error Sudo", "Contraseña incorrecta. No se pudo habilitar Sudo.")
                         self._reset_sudo_ui()
+                except subprocess.TimeoutExpired:
+                    QMessageBox.warning(self, "Error Sudo", "Tiempo de espera agotado al autenticar sudo.")
+                    self._reset_sudo_ui()
                 except Exception as e:
                     QMessageBox.warning(self, "Error Sudo", f"Fallo al autenticar: {e}")
                     self._reset_sudo_ui()

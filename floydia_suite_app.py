@@ -12,7 +12,7 @@ import os
 import sys
 import logging
 import argparse
-from typing import Optional
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("floydia_suite")
 
@@ -56,6 +56,10 @@ TAB_SPECS = [
     ("modules.tab_harness_lever", "TabHarnessLever"),
     ("modules.tab_diagnostics", "TabDiagnostics"),
     ("modules.miniapps.tab_miniapps", "TabMiniApps"),
+    ("modules.tab_client_access", "TabClientAccess"),
+    ("modules.tab_opencode_dashboard", "TabOpencodeDashboard"),
+    ("modules.tab_rclone", "TabRclone"),
+    ("modules.tab_propagation", "TabPropagation"),
 ]
 
 TAB_MODULE_KEYS = [
@@ -67,7 +71,11 @@ TAB_MODULE_KEYS = [
     "tab_api_manager",
     "tab_harness_lever",
     "tab_diagnostics",
-    "tab_miniapps"
+    "tab_miniapps",
+    "tab_client_access",
+    "tab_opencode_dashboard",
+    "tab_rclone",
+    "tab_propagation",
 ]
 
 
@@ -86,7 +94,11 @@ LEGACY_SESSION_STATE_FILE = os.path.join(SUITE_DIR, "cache", "session_state.json
 class FloydIASuiteApp(QMainWindow):
     def __init__(self, initial_tab: Optional[int] = None):
         super().__init__()
-        self.setWindowTitle("FloydIA Suite 2.0 — Centro Unificado de Comando y SRE")
+        import socket
+        _host_raw = os.environ.get("FLOYDIA_HOST_ROLE") or socket.gethostname()
+        _host_tag = "HP45" if _host_raw.lower() in ("mx", "hp45") else _host_raw.upper()
+        self._host_tag = _host_tag
+        self.setWindowTitle(f"FloydIA Suite 2.0 [{_host_tag}] — Centro Unificado de Comando y SRE")
         self.resize(1180, 800)
         self.setMinimumSize(1000, 660)
         
@@ -176,7 +188,11 @@ class FloydIASuiteApp(QMainWindow):
             ("nav_api.svg", "API Manager", "Gestión de Endpoints"),
             ("nav_harness.svg", "Palanca Harness", "Modos & Entorno Agéntico"),
             ("nav_diag.svg", "SRE Diag", "Diagnóstico de Red"),
-            ("nav_miniapps.svg", "Mini-Apps", "Discos, duplicados y energía")
+            ("nav_miniapps.svg", "Mini-Apps", "Discos, duplicados y energía"),
+            ("nav_skills.svg", "Accesos & Tools", "MCPs, Clientes & Correos"),
+            ("nav_radar.svg", "OpenCode Live", "Cuentas, Motor & Enjambre"),
+            ("nav_miniapps.svg", "Montador rclone", "Drive, Gmail & Nubes"),
+            ("nav_api.svg", "Propagación", "Brave→Chrome, APIs & HP45"),
         ]
 
         nav_dir = os.path.join(SUITE_DIR, "assets", "nav")
@@ -186,7 +202,7 @@ class FloydIASuiteApp(QMainWindow):
             btn.setProperty("class", "NavBtn")
             btn.setCheckable(False)
             btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            btn.setFixedHeight(54)
+            btn.setFixedHeight(44)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
             btn_lay = QHBoxLayout(btn)
@@ -234,9 +250,11 @@ class FloydIASuiteApp(QMainWindow):
         footer_lay.setContentsMargins(8, 6, 8, 6)
         footer_lay.setSpacing(4)
 
-        lbl_env = QLabel("🟢 HP15 Arch SSOT (Host)")
+        _is_hp45 = getattr(self, "_host_tag", "") == "HP45"
+        _env_text = "🔵 HP45 Nodo Auxiliar (Aislado)" if _is_hp45 else f"🟢 {getattr(self, '_host_tag', 'HP15')} Debian SSOT (Host)"
+        lbl_env = QLabel(_env_text)
         lbl_env.setFont(QFont("Inter", 8, QFont.Weight.Bold))
-        lbl_env.setStyleSheet("color: #10B981; background: transparent; border: none;")
+        lbl_env.setStyleSheet(f"color: {'#38BDF8' if _is_hp45 else '#10B981'}; background: transparent; border: none;")
         footer_lay.addWidget(lbl_env)
 
         lbl_sync = QLabel("CT106 Obsidian ↔ CT114 Hybrid")
@@ -344,7 +362,11 @@ class FloydIASuiteApp(QMainWindow):
             "Gestor de APIs, Endpoints & Propagación",
             "Palanca de Cambios del Harness — Modos & Entorno",
             "Diagnóstico de Red & SRE Logs",
-            "Mini-Apps: Montador de Discos, Duplicados & Energía"
+            "Mini-Apps: Montador de Discos, Duplicados & Energía",
+            "Auditoría de Tools (MCPs), Accesos Clientes & Correos/Dominios",
+            "OpenCode Multi-Cuenta & Monitor de Motor / Enjambre en Tiempo Real",
+            "Montador rclone Integrado (Google Drive / Gmail / OneDrive)",
+            "Centro de Propagación (Brave → Chrome, APIs/Harness & HP45 Manual)"
         ]
         if index < len(titles):
             self.lbl_current_title.setText(titles[index])
@@ -738,7 +760,11 @@ def main():
         "5": 5, "apis": 5, "api": 5, "keys": 5,
         "6": 6, "lever": 6, "harness": 6, "palanca": 6,
         "7": 7, "diag": 7, "network": 7,
-        "8": 8, "miniapps": 8, "mini-apps": 8, "tools": 8, "apps": 8
+        "8": 8, "miniapps": 8, "mini-apps": 8, "tools": 8, "apps": 8,
+        "9": 9, "accesos": 9, "clients": 9, "clientes": 9,
+        "10": 10, "opencode": 10, "swarm": 10, "enjambre": 10,
+        "11": 11, "rclone": 11, "drives": 11, "mounts": 11,
+        "12": 12, "propagacion": 12, "propagation": 12, "browsers": 12
     }
     # None = no se especificó --tab: se respeta la pestaña activa de la sesión guardada.
     init_tab = tab_map.get(args.tab.lower()) if args.tab else None

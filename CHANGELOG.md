@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Four new operational tabs (13 tabs total): `TabClientAccess` (tools, clients
+  & MX/mail R0 audit), `TabOpencodeDashboard` (live OpenCode multi-account &
+  swarm monitor), `TabRclone` (rclone mount manager), and `TabPropagation`
+  (selective Brave→Chrome sync, harness sync & manual HP45 gate).
+- SVG icons for MCP Cockpit actions (`assets/icons/btn_discover.svg`,
+  `assets/icons/btn_save.svg`) and host-role window badge (`FLOYDIA_HOST_ROLE`).
+- Regression test suite `tests/test_audit_production_2026_12.py` covering
+  `FSU-AUD-01`..`FSU-AUD-10`.
+
+### Fixed
+- `FSU-AUD-01`: Removed `sandbox-policy` and `approval` directives from
+  `sync_mcps_to_dsh` fragment export, added clean-clone fallback via
+  `_harness_write_grant`, sanitized MCP export caches and enforced `0o600`.
+- `FSU-AUD-02`: Removed private client/account hints from `tab_propagation.py`
+  (now env-driven via `FLOYDIA_PERSONAL_PROFILE_HINTS` /
+  `FLOYDIA_CLIENT_PROFILE_HINTS`) and sanitized process/subprocess/log output in
+  `tab_opencode_dashboard.py`, `tab_client_access.py`, `tab_rclone.py`, and
+  `tab_propagation.py`.
+- `FSU-AUD-03`: Enforced path containment and atomic writes with 5-backup
+  retention in `propagate_brave_to_chrome`, and strict remote name / mountpoint
+  containment in `tab_rclone.py`.
+- `FSU-AUD-04`: Added explicit `subprocess.run(..., timeout=...)` and
+  `TimeoutExpired` handling in `ActionTrashMounts`, `sudo -S -v`, and
+  `ProcessActionWorker` (`sudo -n systemctl restart`).
+- `FSU-AUD-05`: Unpacked `_build_ssh_base` tuple in `tplink` reboot path
+  (`restart_workspace_engine.py`) and initialized `size` / `processed` before
+  `try:` blocks in `tab_cleaner.py`.
+- `FSU-AUD-06`: Updated `.gitleaks.toml` allowlist for `*env_key` metadata and
+  removed untracked `.bak-*` artifacts.
+- `FSU-AUD-07`: Made `TabOpencodeDashboard`, `TabRclone`, and `TabPropagation`
+  non-blocking (`CancellableThread` workers) and implemented `wait_for_shutdown`
+  across all tabs including `TabHarnessLever`.
+- `FSU-AUD-08`: Fixed `make_appimage.sh`, `PKGBUILD`, Flatpak manifest, desktop
+  entry, and `.github/workflows/ci.yml` (`compileall`, `TMPDIR=/tmp`, portable
+  path guard).
+- `FSU-AUD-09`: Aligned `telemetry.py` default `action_journal.jsonl` lookup
+  with `resolve_state_dir()`.
+- `FSU-AUD-10`: Updated `.env.example` to `${VAR_NAME}` placeholders and synced
+  `README.md` dependency/tab/test metadata.
+
 ## [0.1.1] - 2026-11-27
 
 ### Fixed (audit 2026-11-27)

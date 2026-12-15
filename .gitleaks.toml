@@ -20,8 +20,10 @@ description = "Falsos positivos conocidos: metadatos de proveedores y endpoints 
 # variable de entorno, cadena de ejemplo dentro de un test) está en la línea.
 regexTarget = "line"
 regexes = [
-  # Nombres (no valores) de variables de entorno: "env_key": "C7_APINEX_API"
-  '''(?i)"(env_key|env_var|key_name|var_name|provider|label)"\s*:\s*"[A-Za-z0-9_\-]{2,48}"''',
+  # Nombres (no valores) de variables de entorno: "env_key": "C7_APINEX_API", "ip_env_key": "..."
+  '''(?i)"([a-z0-9_]*env_key|env_var|key_name|var_name|provider|label)"\s*:\s*"[A-Za-z0-9_\-]{2,48}"''',
+  # Asignacion Python de identificadores de entorno sin literales secretos
+  '''\bMISTRAL_KEY\s*=\s*MISTRAL_C1_KEY\s+or\s+MISTRAL_C2_KEY\b''',
   # Endpoints públicos de API (URLs, nunca credenciales)
   '''(?i)https?://[a-z0-9.\-]+\.(com|net|org|io|ai|dev|app|cloud|xyz)(:[0-9]{2,5})?(/[A-Za-z0-9._~:/?#\[\]@!$&()*+,;=%-]*)?''',
   # Inventario de hardware: "name": "MikroTik Router (RB750Gr3)"

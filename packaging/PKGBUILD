@@ -3,7 +3,7 @@
 pkgname=floydia-suite
 pkgver=2.0.0
 pkgrel=1
-pkgdesc="Centro unificado de comando SRE y telemetria IA para Linux (PyQt6) — 7 pestanas"
+pkgdesc="Centro unificado de comando SRE y telemetria IA para Linux (PyQt6) — 13 pestanas"
 arch=('any')
 url="https://github.com/floydiamarkv-byte/floydia-suite-desktop"
 license=('MIT')
@@ -17,9 +17,20 @@ package() {
     cd "$srcdir/floydia-suite-desktop-$pkgver"
 
     # Árbol de datos bajo /usr/share/floydia-suite
-    install -d "$pkgdir/usr/share/floydia-suite/modules"
+    install -d "$pkgdir/usr/share/floydia-suite/modules/miniapps" \
+               "$pkgdir/usr/share/floydia-suite/assets/icons" \
+               "$pkgdir/usr/share/floydia-suite/assets/nav"
     install -Dm644 floydia_suite_app.py theme.py requirements.txt README.md "$pkgdir/usr/share/floydia-suite/"
     install -Dm644 modules/*.py "$pkgdir/usr/share/floydia-suite/modules/"
+    install -Dm644 modules/miniapps/*.py "$pkgdir/usr/share/floydia-suite/modules/miniapps/"
+    install -Dm644 assets/icons/*.svg "$pkgdir/usr/share/floydia-suite/assets/icons/"
+    install -Dm644 assets/nav/*.svg "$pkgdir/usr/share/floydia-suite/assets/nav/"
+    if [ -f assets/icon.svg ]; then
+        install -Dm644 assets/icon.svg "$pkgdir/usr/share/floydia-suite/assets/"
+    fi
+    if [ -f assets/logo.svg ]; then
+        install -Dm644 assets/logo.svg "$pkgdir/usr/share/floydia-suite/assets/"
+    fi
     install -Dm755 run.sh "$pkgdir/usr/share/floydia-suite/run.sh"
     install -Dm644 packaging/floydia-suite.desktop "$pkgdir/usr/share/applications/floydia-suite.desktop"
     if [ -f assets/icon.png ]; then

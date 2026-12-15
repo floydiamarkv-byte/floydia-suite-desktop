@@ -240,11 +240,7 @@ class TabDiagnostics(QWidget):
         """Ingiere el Action Journal del Cleaner y muestra el resumen agregado en SQLite."""
         try:
             from modules import telemetry as fl_tel
-            # El Action Journal vive en cache/ del workspace (mismo marker que tab_cleaner).
-            import os as _os
-            _ws = _os.environ.get("FLOYDIA_WORKSPACE", _os.getcwd())
-            aj = _os.path.join(_ws, "cache", "action_journal.jsonl")
-            ing = fl_tel.ingest_action_journal(aj)
+            ing = fl_tel.ingest_action_journal()
             self.log(f"✅ Telemetría: {ing.get('ingested', 0)} registros nuevos ingeridos.")
             for line in fl_tel.summarize_text().splitlines():
                 self.log(line)

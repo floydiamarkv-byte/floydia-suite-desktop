@@ -16,7 +16,7 @@ import datetime
 from typing import Dict, Any, List, Optional, Tuple
 
 from PyQt6.QtCore import Qt, QSize, pyqtSignal, QTimer
-from PyQt6.QtGui import QFont, QColor, QCursor
+from PyQt6.QtGui import QFont, QColor, QCursor, QIcon
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QComboBox, QCheckBox, QScrollArea, QFrame, QMessageBox,
@@ -134,7 +134,11 @@ HERMES_CONFIG = os.environ.get("HERMES_CONFIG_PATH", os.path.expanduser("~/.herm
 DSH_CONFIG = os.path.expanduser("~/.dsh/profiles/web/cordis.patch.yml")
 
 
-from modules.state_store import atomic_write_json as atomic_json_write, atomic_write_text
+from modules.state_store import (
+    atomic_write_json as atomic_json_write,
+    atomic_write_text,
+    sanitize_sensitive_text,
+)
 
 from theme import (
     COLOR_BG_DARK, COLOR_BG_CARD, COLOR_BORDER, COLOR_PRIMARY_CYAN,
@@ -148,6 +152,35 @@ from theme import (
 _HERMES_MCP_TOP_RE = re.compile(r'(?m)^mcp_servers:\s*(#.*)?$')
 _HERMES_ENTRY_RE = re.compile(r'^  ([A-Za-z0-9_\-.]+?):\s*(#.*)?$')
 _HERMES_MARKER = "# ── Servidores MCP (Sincronizado por Floydia Suite) ──"
+_SENSITIVE_EXPORT_KEY_RE = re.compile(r"(key|token|secret|password|passwd|pwd|auth)", re.IGNORECASE)
+
+
+def _sanitize_obj_for_export(obj: Any) -> Any:
+    """Redacta credenciales antes de persistir copias de auditoría en cache/."""
+    if isinstance(obj, dict):
+        sanitized: Dict[str, Any] = {}
+        for k, v in obj.items():
+            key_str = str(k)
+            if isinstance(v, str) and _SENSITIVE_EXPORT_KEY_RE.search(key_str):
+                low_k = key_str.lower()
+                v_strip = v.strip()
+                if (
+                    not v_strip
+                    or v_strip.startswith("${")
+                    or low_k.endswith("_env_key")
+                    or low_k in ("env_key", "key_name", "var_name")
+                ):
+                    sanitized[k] = sanitize_sensitive_text(v)
+                else:
+                    sanitized[k] = "[REDACTED]"
+            else:
+                sanitized[k] = _sanitize_obj_for_export(v)
+        return sanitized
+    if isinstance(obj, list):
+        return [_sanitize_obj_for_export(item) for item in obj]
+    if isinstance(obj, str):
+        return sanitize_sensitive_text(obj)
+    return obj
 
 
 def _backup_config_file(path: str) -> None:
@@ -822,16 +855,26 @@ class TabMcpSkills(QWidget):
         self.btn_sync_dsh_mcp.clicked.connect(lambda: self.sync_mcps_to_dsh(silent=False))
         top_card_lay.addWidget(self.btn_sync_dsh_mcp)
 
-        self.btn_propagate_all_mcps = QPushButton("🚀 Propagación Atómica 1-Clic")
+        icons_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "icons")
+
+        self.btn_propagate_all_mcps = QPushButton(" Propagación Atómica 1-Clic")
         self.btn_propagate_all_mcps.setObjectName("SecondaryBtn")
         self.btn_propagate_all_mcps.setCursor(Qt.CursorShape.PointingHandCursor)
+        _ic_prop = os.path.join(icons_dir, "btn_rocket.svg")
+        if os.path.exists(_ic_prop):
+            self.btn_propagate_all_mcps.setIcon(QIcon(_ic_prop))
+            self.btn_propagate_all_mcps.setIconSize(QSize(15, 15))
         self.btn_propagate_all_mcps.setToolTip("Propaga los MCPs activos a todos los agentes activos: Antigravity, OpenCode, Hermes y DSH")
         self.btn_propagate_all_mcps.clicked.connect(lambda: self.propagate_mcps_all_agents(silent=False))
         top_card_lay.addWidget(self.btn_propagate_all_mcps)
 
-        self.btn_discover_swarm = QPushButton("🧬 Descubrir enjambre")
+        self.btn_discover_swarm = QPushButton(" Descubrir enjambre")
         self.btn_discover_swarm.setObjectName("SecondaryBtn")
         self.btn_discover_swarm.setCursor(Qt.CursorShape.PointingHandCursor)
+        _ic_disc = os.path.join(icons_dir, "btn_discover.svg")
+        if os.path.exists(_ic_disc):
+            self.btn_discover_swarm.setIcon(QIcon(_ic_disc))
+            self.btn_discover_swarm.setIconSize(QSize(15, 15))
         self.btn_discover_swarm.setToolTip(
             "Escanea ~/.hermes/config.yaml, ~/.config/opencode/opencode.jsonc y los\n"
             "lanzadores launch-mcp-*.sh de SCRIPTS/ para añadir al SSOT cualquier\n"
@@ -840,9 +883,13 @@ class TabMcpSkills(QWidget):
         self.btn_discover_swarm.clicked.connect(lambda: self.discover_swarm(silent=False))
         top_card_lay.addWidget(self.btn_discover_swarm)
 
-        self.btn_save_mcp = QPushButton("💾 Guardar y Aplicar")
+        self.btn_save_mcp = QPushButton(" Guardar y Aplicar")
         self.btn_save_mcp.setObjectName("PrimaryBtn")
         self.btn_save_mcp.setCursor(Qt.CursorShape.PointingHandCursor)
+        _ic_save = os.path.join(icons_dir, "btn_save.svg")
+        if os.path.exists(_ic_save):
+            self.btn_save_mcp.setIcon(QIcon(_ic_save))
+            self.btn_save_mcp.setIconSize(QSize(15, 15))
         self.btn_save_mcp.clicked.connect(self.save_mcp_config)
         top_card_lay.addWidget(self.btn_save_mcp)
 
@@ -1395,7 +1442,7 @@ class TabMcpSkills(QWidget):
             # La suite escribe el SSOT con backup y vía write_harness_owned (auditable).
             suite_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             export_path = os.path.join(suite_root, "cache", "mcp_export_opencode.json")
-            atomic_json_write(export_path, {"mcp": merged_mcp})
+            atomic_json_write(export_path, _sanitize_obj_for_export({"mcp": merged_mcp}))
 
             opencode_cfg["mcp"] = merged_mcp
             if os.path.exists(OPENCODE_CONFIG):
@@ -1453,7 +1500,11 @@ class TabMcpSkills(QWidget):
             new_content = _merge_hermes_mcp_content(content, generated_entries, registry)
             suite_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             export_path = os.path.join(suite_root, "cache", "mcp_export_hermes.yaml")
-            atomic_write_text(export_path, new_content)
+            export_lines = ["mcp_servers:"]
+            for lines in generated_entries.values():
+                export_lines.extend(lines)
+            export_yaml = sanitize_sensitive_text("\n".join(export_lines) + "\n")
+            atomic_write_text(export_path, export_yaml, mode=0o600)
 
             # Decisión del operador (2026-10-12): propagación automática 1-clic ON.
             shutil.copy2(HERMES_CONFIG, HERMES_CONFIG + ".bak-suite")
@@ -1543,40 +1594,42 @@ class TabMcpSkills(QWidget):
             else:
                 parts.append("# Sin MCPs activos\n")
 
-            parts.append(f"""- id: llm-deepseek
-  disabled: true
-
-- id: sandbox-policy
-  config:
-    mode: standard
-    workspaceRoot: {WORKSPACE_ROOT}
-
-- id: approval
-  config:
-    policy: default
-""")
+            parts.append("- id: llm-deepseek\n  disabled: true\n")
             content = "\n".join(parts)
             suite_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             export_path = os.path.join(suite_root, "cache", "mcp_export_dsh_cordis.patch.yml")
-            atomic_write_text(export_path, content)
+            atomic_write_text(export_path, sanitize_sensitive_text(content), mode=0o600)
 
             # Decisión del operador (2026-10-12): propagación automática 1-clic ON.
             # Se invoca el sincronizador canónico (SSOT: mcp_config.json → cordis.patch.yml).
+            # En clon limpio sin SCRIPTS/sync_dsh_mcps.py, se degrada escribiendo el parche
+            # atómico vía _harness_write_grant sin inyectar sandbox-policy ni approval.
             import subprocess
             sync_script = os.path.join(SCRIPTS_DIR, "sync_dsh_mcps.py")
-            res = subprocess.run(
-                [sys.executable, sync_script],
-                capture_output=True, text=True, timeout=30
-            )
-            if res.returncode != 0:
-                raise RuntimeError(f"sync_dsh_mcps.py falló: {res.stdout}\n{res.stderr}")
+            if os.path.isfile(sync_script):
+                res = subprocess.run(
+                    [sys.executable, sync_script],
+                    capture_output=True, text=True, timeout=30
+                )
+                if res.returncode != 0:
+                    safe_out = sanitize_sensitive_text(res.stdout or "")
+                    safe_err = sanitize_sensitive_text(res.stderr or "")
+                    raise RuntimeError(f"sync_dsh_mcps.py falló: {safe_out}\n{safe_err}")
+                detail_msg = res.stdout.strip()
+            else:
+                from modules.state_store import _harness_write_grant
+                with _harness_write_grant(
+                    "MCP Cockpit: fallback clean-clone cordis.patch.yml sin sync_dsh_mcps.py"
+                ):
+                    atomic_write_text(dsh_patch_path, content, mode=0o600)
+                detail_msg = f"Parche atómico escrito en {dsh_patch_path} (sin sync_dsh_mcps.py)."
 
             if not silent:
                 QMessageBox.information(
                     self,
                     "DSH sincronizado",
-                    f"✅ cordis.patch.yml regenerado vía sync_dsh_mcps.py.\n\n"
-                    f"{res.stdout.strip()}\n\nCopia de auditoría: {export_path}"
+                    f"✅ cordis.patch.yml regenerado.\n\n"
+                    f"{detail_msg}\n\nCopia de auditoría: {export_path}"
                 )
             return True
         except Exception as e:

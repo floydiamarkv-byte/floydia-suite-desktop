@@ -7,7 +7,7 @@
 [![Code Style: Clean](https://img.shields.io/badge/architecture-P0%20Hardened-brightgreen.svg)]()
 [![CI](https://github.com/floydiamarkv-byte/floydia-suite-desktop/actions/workflows/ci.yml/badge.svg)](https://github.com/floydiamarkv-byte/floydia-suite-desktop/actions/workflows/ci.yml)
 [![gitleaks](https://img.shields.io/badge/secret%20scan-gitleaks-passing-brightgreen.svg)](https://github.com/gitleaks/gitleaks)
-[![Tests](https://img.shields.io/badge/tests-116%20pytest-informational.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-130%20pytest-informational.svg)](tests/)
 [![Code of Conduct](https://img.shields.io/badge/contributions-welcome-blue.svg)](CONTRIBUTING.md)
 [![Security](https://img.shields.io/badge/security-policy-blue.svg)](SECURITY.md)
 
@@ -74,13 +74,18 @@
 ### 7. 📡 Diagnóstico de Red y Conectividad
 * **Probes Concurrentes en Paralelo (`ThreadPoolExecutor`)**: Monitoreo multihilo ultrarrápido de latencias hacia Gateway local, nodos Proxmox/Homelab y DNS WAN (Cloudflare, Google).
 
+### 8. 🧩 Palanca Harness, Mini-Apps & Pestañas Operativas (13 Pestañas)
+* **Palanca Harness (`tab_harness_lever.py`)**: Selector H-pattern de marchas por agente conectado al SSOT (`SCRIPTS/agent_gear.py`).
+* **Mini-Apps (`tab_miniapps.py`)**: Montador de unidades (`udisksctl`), escáner de duplicados con papelera segura (`gio trash`) y apagado programado.
+* **Accesos & Tools (`tab_client_access.py`)**, **OpenCode Live (`tab_opencode_dashboard.py`)**, **Montador rclone (`tab_rclone.py`)** y **Centro de Propagación (`tab_propagation.py`)**: Consolas asíncronas R0, monitoreo de enjambre, montajes FUSE acotados a `~/Mounts` y propagación selectiva Brave→Chrome con respaldos atómicos.
+
 ---
 
 ## 📋 Requisitos del Sistema
 
 * **Sistema Operativo**: Linux (Arch Linux, EndeavourOS, Debian, Ubuntu, Fedora, Pop!_OS, etc.).
 * **Python**: `3.10` o superior.
-* **Bibliotecas**: `PyQt6`, `PyYAML`, `psutil`, `urllib3`.
+* **Bibliotecas**: `PyQt6`, `PyYAML`, `psutil`.
 
 ---
 
