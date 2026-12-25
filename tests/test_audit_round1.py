@@ -131,11 +131,12 @@ def test_lever_card_tolerates_missing_row(qapp):
         "gears": {"nvidia_free": {"provider": "nim_local", "model": "m"}},
     }
     card.set_state(spec, None)
-    assert "DRIFT" in card.pending.text()
+    assert "DRIFT" in card.pill.text()
+    assert "target:" in card.pending.text()
     card.set_state(spec, {"match": False})
-    assert "DRIFT" in card.pending.text()
+    assert "DRIFT" in card.pill.text()
     card.set_state(spec, {"match": True, "detected": {}})
-    assert "OK" in card.pending.text()
+    assert "OK" in card.pill.text()
 
 
 def test_detected_survives_broken_status(monkeypatch):
