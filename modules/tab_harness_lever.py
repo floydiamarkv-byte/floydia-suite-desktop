@@ -17,13 +17,13 @@ import urllib.request
 from pathlib import Path
 
 from PyQt6.QtCore import (
-    QEasingCurve, QPointF, QRectF, Qt, QThread, QTimer, QUrl, QVariantAnimation, pyqtSignal,
+    QEasingCurve, QEvent, QPointF, QRectF, Qt, QThread, QTimer, QUrl, QVariantAnimation, pyqtSignal,
 )
 from PyQt6.QtGui import (
     QColor, QDesktopServices, QFont, QLinearGradient, QPainter, QPen, QPixmap, QRadialGradient,
 )
 from PyQt6.QtWidgets import (
-    QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget,
+    QFrame, QHBoxLayout, QLabel, QMessageBox, QProgressBar, QPushButton, QToolTip, QVBoxLayout, QWidget,
 )
 
 try:  # paleta Bento Dark Cyberpunk (theme.py)
@@ -147,9 +147,11 @@ def _fetch_telemetry() -> dict:
 def _cost_badge(gear_key: str, gear_spec: dict) -> tuple[str, str]:
     prov = str(gear_spec.get("provider") or "").lower()
     if prov in ("nim_strict", "nim_local") or gear_key.startswith("nvidia"):
-        return "$0.00", "#10B981"
+        return "$0.00 · NIM", "#10B981"
+    if prov == "openrouter" or gear_key == "free_openrouter":
+        return "$0.00 · OR", "#34D399"
     if gear_key == "opencode_flash":
-        return "0.6x", "#00E5FF"
+        return "0.6x · GO", "#00E5FF"
     if gear_key == "opencode_pro":
         return "3x-4x R3", "#F59E0B"
     if prov == "agy":
@@ -325,8 +327,10 @@ class _TelemetryBar(QFrame):
             policy = px.get("selection_policy") or "—"
             infl = cfg.get("max_inflight_per_account", "—")
             go_acc = ((px.get("opencode_go") or {}).get("account") or "—").upper()
-            self.px_state.setText(f"● ONLINE · {avail}/4 cuentas NIM · Go→{go_acc}")
-            self.px_state.setStyleSheet(f"color:{COLOR_SUCCESS};font-size:11px;font-weight:700;")
+            totals = px.get("totals") or {}
+            emp_t = int(totals.get("empty_truncated") or 0)
+            fb_nim = int(totals.get("nim_fallbacks") or 0)
+            fb_go = int(totals.get("go_fallbacks") or 0)
             lf = px.get("last_fallback")
             accs = px.get("accounts") or {}
             cds = [
@@ -334,13 +338,19 @@ class _TelemetryBar(QFrame):
                 for cid, meta in accs.items()
                 if isinstance(meta, dict) and float(meta.get("cooldown_remaining_s") or 0) > 0
             ]
+            degraded = (int(avail) < 4) or bool(cds)
+            st_lbl = "DEGRADADO" if degraded else "ONLINE"
+            st_col = COLOR_WARNING if degraded else COLOR_SUCCESS
+            self.px_state.setText(f"● {st_lbl} · {avail}/4 cuentas NIM · Go→{go_acc}")
+            self.px_state.setStyleSheet(f"color:{st_col};font-size:11px;font-weight:700;")
             cd_txt = ("cooldown: " + ", ".join(cds)) if cds else "sin cooldowns"
+            diag_txt = f"empty_trunc={emp_t} · fb(nim={fb_nim}/go={fb_go})"
             if isinstance(lf, dict) and lf.get("reason"):
                 self.px_detail.setText(
-                    f"política={policy} · inflight={infl} · {cd_txt} · último fallback: {lf.get('from')}→{lf.get('to')} ({lf.get('reason')})"
+                    f"política={policy} · inflight={infl} · {cd_txt} · {diag_txt} · último fb: {lf.get('from')}→{lf.get('to')}"
                 )
             else:
-                self.px_detail.setText(f"política={policy} · inflight_cap={infl} · {cd_txt} · sin fallbacks recientes")
+                self.px_detail.setText(f"política={policy} · inflight_cap={infl} · {cd_txt} · {diag_txt}")
         else:
             self.px_state.setText("● PROXY :8088 OFFLINE / DEGRADADO")
             self.px_state.setStyleSheet(f"color:{COLOR_DANGER};font-size:11px;font-weight:700;")
@@ -348,14 +358,15 @@ class _TelemetryBar(QFrame):
 
 
 class GearLever(QWidget):
-    """Selector vertical tipo palanca con pista a la izquierda y etiquetas sin solape."""
+    """Selector vertical tipo palanca con subtítulos UX, tooltips y cero solape."""
 
     selected = pyqtSignal(str)
 
     def __init__(self, accent: str, parent=None) -> None:
         super().__init__(parent)
         self.accent = QColor(accent)
-        self.gears: list[tuple[str, str, str, str]] = []  # (key, label, badge, badge_color)
+        # (key, label, badge, badge_color, subtitle, tooltip)
+        self.gears: list[tuple[str, str, str, str, str, str]] = []
         self.index = 0
         self._pos = 0.0
         self._dragging = False
@@ -364,21 +375,23 @@ class GearLever(QWidget):
         self._anim.setDuration(180)
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._anim.valueChanged.connect(self._on_anim)
-        self.setMinimumSize(195, 250)
+        self.setMinimumSize(215, 310)
+        self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
-    def set_gears(self, gears: list[tuple[str, str, str, str]], active: str) -> None:
+    def set_gears(self, gears: list[tuple[str, str, str, str, str, str]], active: str) -> None:
         self.gears = gears
-        keys = [k for k, _l, _b, _c in gears]
+        keys = [g[0] for g in gears]
         self.index = keys.index(active) if active in keys else 0
         self._pos = float(self.index)
+        self.setMinimumHeight(max(310, len(gears) * 56 + 32))
         self.update()
 
     def _top(self) -> float:
-        return 38.0
+        return 36.0
 
     def _bottom(self) -> float:
-        return max(self._top() + 1.0, self.height() - 38.0)
+        return max(self._top() + 1.0, self.height() - 36.0)
 
     def _step(self) -> float:
         return (self._bottom() - self._top()) / max(1, len(self.gears) - 1)
@@ -387,12 +400,23 @@ class GearLever(QWidget):
         return self._top() + pos * self._step()
 
     def _track_x(self) -> float:
-        return 30.0
+        return 26.0
 
     def _index_at(self, y: float) -> int:
         if not self.gears:
             return 0
         return max(0, min(len(self.gears) - 1, round((y - self._top()) / max(1e-6, self._step()))))
+
+    def event(self, ev) -> bool:
+        if ev.type() == QEvent.Type.ToolTip and self.gears:
+            idx = self._index_at(ev.position().y() if hasattr(ev, "position") else ev.pos().y())
+            tip = self.gears[idx][5]
+            if tip:
+                QToolTip.showText(ev.globalPos(), tip, self)
+            else:
+                QToolTip.hideText()
+            return True
+        return super().event(ev)
 
     def _on_anim(self, value) -> None:
         self._pos = float(value)
@@ -467,22 +491,23 @@ class GearLever(QWidget):
             p.setPen(QPen(QColor("#05090F"), 2))
             p.drawLine(QPointF(cx, top), QPointF(cx, bottom))
 
-        # Etiquetas y badges de coste a la derecha de la pista (cero solapamiento)
-        text_x = cx + 26.0
-        text_w = max(80.0, self.width() - text_x - 10.0)
-        for i, (_key, label, badge, bcolor) in enumerate(self.gears):
+        # Etiquetas, badges de coste y subtítulo UX a la derecha de la pista
+        text_x = cx + 24.0
+        text_w = max(90.0, self.width() - text_x - 8.0)
+        row_h = min(52.0, max(44.0, self._step() - 4.0)) if len(self.gears) > 1 else 52.0
+        for i, (_key, label, badge, bcolor, subtitle, _tip) in enumerate(self.gears):
             y = self._y(float(i))
             on = i == self.index
 
             # Muesca horizontal
             p.setPen(QPen(self.accent if on else QColor("#2A3B52"), 1.5))
-            p.drawLine(QPointF(cx + 9, y), QPointF(cx + 18, y))
+            p.drawLine(QPointF(cx + 9, y), QPointF(cx + 17, y))
 
             # Tarjeta de texto de la marcha
-            row_rect = QRectF(text_x - 4, y - 22, text_w + 4, 44)
+            row_rect = QRectF(text_x - 4, y - row_h / 2.0, text_w + 4, row_h)
             if on:
-                bg = QColor(self.accent.red(), self.accent.green(), self.accent.blue(), 26)
-                bd = QColor(self.accent.red(), self.accent.green(), self.accent.blue(), 170)
+                bg = QColor(self.accent.red(), self.accent.green(), self.accent.blue(), 28)
+                bd = QColor(self.accent.red(), self.accent.green(), self.accent.blue(), 180)
                 p.setPen(QPen(bd, 1))
                 p.setBrush(bg)
                 p.drawRoundedRect(row_rect, 8, 8)
@@ -491,28 +516,40 @@ class GearLever(QWidget):
                 p.setBrush(QColor(255, 255, 255, 5))
                 p.drawRoundedRect(row_rect, 8, 8)
 
-            # Badge de coste
+            top_y = y - row_h / 2.0
+            # Badge de coste + proveedor
             f_badge = QFont()
-            f_badge.setPointSizeF(7.0)
+            f_badge.setPointSizeF(6.6)
             f_badge.setBold(True)
             p.setFont(f_badge)
             bc = QColor(bcolor)
             p.setPen(bc)
-            p.drawText(QRectF(text_x + 4, y - 17, text_w - 8, 14),
+            p.drawText(QRectF(text_x + 4, top_y + 3, text_w - 8, 12),
                        int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                        badge)
 
-            # Nombre de la marcha (sin parte del prefijo repetido)
+            # Nombre de la marcha
             clean_lbl = label.split("·", 1)[-1].strip() if "·" in label else label
             f_lbl = QFont()
-            f_lbl.setPointSizeF(8.2 if on else 7.6)
+            f_lbl.setPointSizeF(8.0 if on else 7.4)
             f_lbl.setBold(on)
             p.setFont(f_lbl)
             p.setPen(QColor(COLOR_TEXT_MAIN) if on else QColor(COLOR_TEXT_MUTED))
             elided = p.fontMetrics().elidedText(clean_lbl, Qt.TextElideMode.ElideRight, int(text_w - 10))
-            p.drawText(QRectF(text_x + 4, y - 2, text_w - 8, 18),
+            p.drawText(QRectF(text_x + 4, top_y + 15, text_w - 8, 16),
                        int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
                        elided)
+
+            # Subtítulo UX de 1 línea (latencia / capacidades / contexto)
+            if subtitle:
+                f_sub = QFont()
+                f_sub.setPointSizeF(6.5)
+                p.setFont(f_sub)
+                p.setPen(QColor("#94A3B8") if on else QColor("#64748B"))
+                el_sub = p.fontMetrics().elidedText(subtitle, Qt.TextElideMode.ElideRight, int(text_w - 10))
+                p.drawText(QRectF(text_x + 4, top_y + 31, text_w - 8, 13),
+                           int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                           el_sub)
 
         # Perilla metálica sobre la pista (a la izquierda, nunca cubre texto)
         ky = self._y(self._pos)
@@ -633,21 +670,41 @@ class LeverCard(QFrame):
         self.btn.clicked.connect(self._apply)
         lay.addWidget(self.btn)
 
+    @staticmethod
+    def _build_tooltip(k: str, g: dict) -> str:
+        lbl = g.get("label") or k
+        full = f"{g.get('provider','')}/{g.get('model','')}".strip("/")
+        sub = g.get("subtitle") or ""
+        when = g.get("when_to_use") or ""
+        note = g.get("cost_note") or g.get("note") or ""
+        parts = [f"<b>{lbl}</b>", f"Modelo: <code>{full}</code>"]
+        if sub:
+            parts.append(f"Resumen: {sub}")
+        if when:
+            parts.append(f"Cuándo usarla: {when}")
+        if note:
+            parts.append(f"Coste/notas: {note}")
+        return "<br>".join(parts)
+
     def set_state(self, spec: dict, row: dict | None, accounts: dict | None = None) -> None:
         raw = (spec.get("gears") or {})
+        self._raw_gears = raw
         active = spec.get("active", "")
         active_dep = bool((raw.get(active) or {}).get("deprecated"))
-        gears: list[tuple[str, str, str, str]] = []
+        gears: list[tuple[str, str, str, str, str, str]] = []
         for k, g in raw.items():
             if not k or g.get("deprecated"):
                 continue
             badge, bcol = _cost_badge(k, g)
-            gears.append((k, g.get("label", k), badge, bcol))
+            subtitle = str(g.get("subtitle") or g.get("cost_note") or g.get("note") or "")
+            tip = self._build_tooltip(k, g)
+            gears.append((k, g.get("label", k), badge, bcol, subtitle, tip))
         if active_dep and active:
-            badge, bcol = _cost_badge(active, raw.get(active, {}))
-            gears = [(active, raw.get(active, {}).get("label", active) + " ⛔", badge, COLOR_WARNING)] + gears
+            ag = raw.get(active, {})
+            badge, bcol = _cost_badge(active, ag)
+            gears = [(active, ag.get("label", active) + " ⛔", badge, COLOR_WARNING, "Marcha deprecada", self._build_tooltip(active, ag))] + gears
         if not gears:
-            gears = [("", "—", "—", COLOR_TEXT_MUTED)]
+            gears = [("", "—", "—", COLOR_TEXT_MUTED, "", "")]
         active = active if active else gears[0][0]
         self._writable = bool(spec.get("writable")) and not active_dep
         self._set_account_state(spec, row, accounts or {})
@@ -658,8 +715,9 @@ class LeverCard(QFrame):
             return
         self.lever.set_gears(gears, active)
         self._pending = active
-        target = (spec.get("gears") or {}).get(active, {})
+        target = raw.get(active, {})
         full = f"{target.get('provider','')}/{target.get('model','')}".strip("/")
+        when = str(target.get("when_to_use") or target.get("cost_note") or target.get("note") or "")
         ok = bool(row and row.get("match"))
         real = ((row or {}).get("detected") or {}).get("full", "—")
         pill_txt = "OK" if ok else "DRIFT"
@@ -670,10 +728,12 @@ class LeverCard(QFrame):
             f"background:#08101A;border:1px solid {color};border-radius:5px;padding:2px 6px;"
         )
         dep_note = (f"<br><span style='color:{COLOR_WARNING}'>⛔ marcha deprecada</span>") if active_dep else ""
+        sync_txt = f"<span style='color:{color}'>{'✓ Sincronizado' if ok else '⚠ Drift: ' + real}</span>"
+        when_html = f"<br><span style='color:#CBD5E1'>{when}</span>" if when else ""
         self.pending.setText(
-            f"<b style='color:{COLOR_TEXT_MAIN}'>target:</b> {full or '—'}<br>"
-            f"<b style='color:{color}'>real:</b> {real}{dep_note}"
+            f"<b style='color:{COLOR_TEXT_MAIN}'>target:</b> {full or '—'} · {sync_txt}{when_html}{dep_note}"
         )
+        self.pending.setToolTip(self._build_tooltip(active, target))
         self.btn.setEnabled(False)
         self.btn.setText("SOLO LECTURA" if not self._writable else "APLICAR")
         self.lever.setEnabled(True)
@@ -778,7 +838,14 @@ class LeverCard(QFrame):
         self._dirty = True
         self._pending = key
         self.btn.setEnabled(key != self._current_active())
-        self.pending.setText(f"<b style='color:{self.accent}'>pendiente:</b> {key}")
+        g = (getattr(self, "_raw_gears", {}) or {}).get(key, {})
+        when = str(g.get("when_to_use") or g.get("cost_note") or "")
+        full = f"{g.get('provider','')}/{g.get('model','')}".strip("/")
+        when_html = f"<br><span style='color:#CBD5E1'>{when}</span>" if when else ""
+        self.pending.setText(
+            f"<b style='color:{self.accent}'>pendiente:</b> {full or key}{when_html}"
+        )
+        self.pending.setToolTip(self._build_tooltip(key, g))
 
     def _current_active(self) -> str:
         return ((_agents(_load_ssot()).get(self.agent) or {}).get("active") or "")
@@ -934,10 +1001,11 @@ class TabHarnessLever(QWidget):
             self.master.setText("SSOT sin bloque agent_gears: ejecuta SCRIPTS/agent_gear.py")
             return
         tier = doc.get("active_tier") or "—"
+        orch_active = ((doc.get("orchestrator_modes") or {}).get("active")) or "—"
         small_m = doc.get("small_model") or "—"
         def_acc = str((doc.get("opencode_accounts") or {}).get("default_account") or "—").upper()
         self.master.setText(
-            f"Contrato único: agent_gears · tier {tier} · cuenta Go {def_acc} · small/fallback: {small_m}"
+            f"Contrato único: agent_gears · modo {orch_active} · tier {tier} · cuenta Go {def_acc} · small/fallback: {small_m}"
         )
         for agent, card in self._cards.items():
             spec = agents.get(agent)
