@@ -2,15 +2,17 @@
 """
 ⚡ FLOYDIA SUITE 2.0 — Runner de Pruebas Resiliente & Determinista
 Ejecuta la suite de pruebas mediante pytest (si está disponible) o mediante
-un runner standalone determinista sin fallar por rutas o conftest.
+un runner standalone determinista sin fallar por rutas, fixtures o conftest.
 """
 
-import sys
-import os
+import contextlib
 import inspect
-import tempfile
+import os
 import shutil
+import sys
+import tempfile
 import time
+import unittest
 from pathlib import Path
 
 # Garantizar que la raíz de la suite y tests/ estén en sys.path
@@ -28,18 +30,36 @@ if "QT_QPA_PLATFORM" not in os.environ:
 
 
 class SimpleMonkeyPatch:
-    """Mock ligero de monkeypatch para el runner standalone."""
+    """Mock completo de monkeypatch (setattr, setenv, delenv) para el runner standalone."""
+
+    _MISSING = object()
+
     def __init__(self):
         self._setattrs = []
+        self._env = []
 
     def setattr(self, target, name, value, raising=True):
-        old = getattr(target, name, None)
+        old = getattr(target, name, self._MISSING)
+        if old is self._MISSING and raising and not hasattr(target, name):
+            raise AttributeError(f"{target!r} has no attribute {name!r}")
         self._setattrs.append((target, name, old))
         setattr(target, name, value)
 
+    def setenv(self, name: str, value: str):
+        old = os.environ.get(name, self._MISSING)
+        self._env.append((name, old))
+        os.environ[str(name)] = str(value)
+
+    def delenv(self, name: str, raising: bool = True):
+        old = os.environ.get(name, self._MISSING)
+        if old is self._MISSING and raising:
+            raise KeyError(name)
+        self._env.append((name, old))
+        os.environ.pop(name, None)
+
     def undo(self):
         for target, name, old in reversed(self._setattrs):
-            if old is not None:
+            if old is not self._MISSING:
                 setattr(target, name, old)
             else:
                 try:
@@ -47,10 +67,17 @@ class SimpleMonkeyPatch:
                 except AttributeError:
                     pass
         self._setattrs.clear()
+        for name, old in reversed(self._env):
+            if old is self._MISSING:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = old
+        self._env.clear()
 
 
 class DummyPytest:
-    """Shim para permitir que tests con pytest.importorskip corran sin pytest instalado."""
+    """Shim para permitir que tests con pytest.importorskip / raises corran sin pytest instalado."""
+
     class Skipped(Exception):
         pass
 
@@ -72,6 +99,18 @@ class DummyPytest:
     def skip(reason=""):
         raise DummyPytest.Skipped(reason)
 
+    @staticmethod
+    @contextlib.contextmanager
+    def raises(expected_exc, match=None):
+        import re
+        try:
+            yield
+        except expected_exc as exc:
+            if match and not re.search(match, str(exc)):
+                raise AssertionError(f"{exc!r} no coincide con patrón {match!r}")
+            return
+        raise AssertionError(f"Se esperaba excepción {expected_exc}, pero no se lanzó")
+
 
 def run_with_pytest(args: list[str]) -> int:
     """Invoca pytest con argumentos coherentes."""
@@ -82,6 +121,11 @@ def run_with_pytest(args: list[str]) -> int:
     elif not any(a.startswith("tests") or a.endswith(".py") for a in pytest_args):
         pytest_args = [TESTS_DIR] + pytest_args
     return pytest.main(pytest_args)
+
+
+def _get_qapp():
+    from PyQt6.QtWidgets import QApplication
+    return QApplication.instance() or QApplication([])
 
 
 def run_standalone_tests() -> int:
@@ -105,10 +149,34 @@ def run_standalone_tests() -> int:
             sys.modules[mod_name] = mod
             spec.loader.exec_module(mod)
         except Exception as exc:
+            if exc.__class__.__name__ == "Skipped":
+                print(f"  ⏭️ {tf.name} SKIPPED ({exc})")
+                skipped += 1
+                continue
             print(f"  ❌ Error importando módulo de prueba {tf.name}: {exc}")
             failed += 1
             continue
 
+        # 1) unittest.TestCase subclasses
+        for cls_name, cls_obj in inspect.getmembers(mod, inspect.isclass):
+            if issubclass(cls_obj, unittest.TestCase) and cls_obj is not unittest.TestCase:
+                suite = unittest.defaultTestLoader.loadTestsFromTestCase(cls_obj)
+                for case in suite:
+                    res = unittest.TestResult()
+                    case.run(res)
+                    tname = f"{cls_name}.{case._testMethodName}"
+                    if res.wasSuccessful():
+                        print(f"  ✅ {tname} PASSED")
+                        passed += 1
+                    elif res.skipped:
+                        print(f"  ⏭️ {tname} SKIPPED")
+                        skipped += 1
+                    else:
+                        err_msg = (res.failures + res.errors)[0][1].splitlines()[-1]
+                        print(f"  ❌ {tname} FAILED: {err_msg}")
+                        failed += 1
+
+        # 2) Plain test_* functions
         test_funcs = [
             (name, func) for name, func in inspect.getmembers(mod, inspect.isfunction)
             if name.startswith("test_")
@@ -121,13 +189,16 @@ def run_standalone_tests() -> int:
             mp = None
 
             try:
-                # Inyección básica de fixtures comunes (tmp_path, monkeypatch, sandboxed_registry)
                 if "tmp_path" in sig.parameters:
                     tmp_dir = tempfile.mkdtemp(prefix="floydia_test_")
                     kwargs["tmp_path"] = Path(tmp_dir)
                 if "monkeypatch" in sig.parameters:
                     mp = SimpleMonkeyPatch()
                     kwargs["monkeypatch"] = mp
+                if "suite_root" in sig.parameters:
+                    kwargs["suite_root"] = SUITE_ROOT
+                if "qapp" in sig.parameters:
+                    kwargs["qapp"] = _get_qapp()
                 if "sandboxed_registry" in sig.parameters:
                     from modules import state_store as ss
                     if tmp_dir is None:
@@ -163,8 +234,10 @@ def run_standalone_tests() -> int:
 
 def main():
     args = sys.argv[1:]
+    if "--standalone" in args:
+        sys.exit(run_standalone_tests())
     try:
-        import pytest
+        import pytest  # noqa: F401
         sys.exit(run_with_pytest(args))
     except ImportError:
         sys.exit(run_standalone_tests())
