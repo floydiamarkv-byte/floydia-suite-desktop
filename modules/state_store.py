@@ -103,6 +103,7 @@ def _protected_real_paths() -> set:
         os.path.join(home, ".hermes", "config.yaml"),
         os.path.join(home, ".hermes", "provider_models_cache.json"),
         os.path.join(home, ".dsh", "settings.yaml"),
+        os.path.join(home, ".gemini", "config", "mcp_config.json"),
     )
     return {os.path.realpath(p) for p in candidates}
 
@@ -120,6 +121,8 @@ def is_protected_path(path) -> bool:
         return True
     # Config DSH derivada adicional (cualquier cosa bajo ~/.dsh)
     if real.startswith(os.path.realpath(os.path.expanduser("~/.dsh")) + os.sep):
+        return True
+    if real.endswith(os.sep + os.path.join("SCRIPTS", "harness_mode.json")):
         return True
     return real.endswith(os.sep + os.path.join("SCRIPTS", "dsh-settings.yaml"))
 

@@ -675,11 +675,14 @@ def test_early_return_is_visible_in_ui(monkeypatch, tmp_path):
 
 def test_source_copies_are_byte_identical():
     root = Path(__file__).resolve().parents[1]
-    mirror = root.parents[1] / "PUBLIC_REPOS" / "floydia-suite-desktop"
-    if not mirror.is_dir():
-        pytest.skip("copia espejo ausente")
+    subtools_link = root.parents[1] / "SUBTOOLS" / "FLOYDIA_SUITE_2.0"
+    if not subtools_link.exists():
+        pytest.skip("ruta SUBTOOLS/FLOYDIA_SUITE_2.0 ausente")
+    if os.path.realpath(str(subtools_link)) == os.path.realpath(str(root)):
+        assert subtools_link.is_symlink() or subtools_link.samefile(root)
+        return
     for rel in ("modules/tab_cleaner.py", "modules/_paths.py", "theme.py", "floydia_suite_app.py"):
-        a, b = root / rel, mirror / rel
+        a, b = root / rel, subtools_link / rel
         if not b.exists():
             pytest.skip(f"copia espejo incompleta: {rel}")
         assert hashlib.sha256(a.read_bytes()).hexdigest() == hashlib.sha256(b.read_bytes()).hexdigest(), rel

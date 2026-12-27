@@ -16,8 +16,9 @@ import os
 import tempfile
 
 PROTECTED_TOKENS = ("OPENCODE_CONFIG", "OPENCODE_SSOT", "CANONICAL_SSOT",
-                    "HERMES_CONFIG", "HERMES_CACHE", "DSH_CONFIG")
-PROTECTED_LITERALS = (".opencode", ".hermes", ".dsh", ".config/opencode", "dsh-settings.yaml")
+                    "HERMES_CONFIG", "HERMES_CACHE", "DSH_CONFIG", "MCP_PROJECTED_DEFAULT")
+PROTECTED_LITERALS = (".opencode", ".hermes", ".dsh", ".config/opencode",
+                      "dsh-settings.yaml", "harness_mode.json", "mcp_config.json")
 WRITER_NAMES = {"atomic_write_json", "atomic_json_write", "atomic_write_text",
                 "write_text", "write_bytes", "dump", "copy2", "copyfile", "move", "replace"}
 
@@ -78,17 +79,28 @@ def _is_authorized_call(node: ast.Call) -> bool:
     return False
 
 
+def _expr_mentions_protected_literal(node: ast.AST) -> bool:
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+            val = sub.value
+            if "mcp_config.full.json" in val or val.endswith(".bak") or ".bak-" in val:
+                continue
+            if any(tok in val for tok in PROTECTED_LITERALS):
+                return True
+    return False
+
+
 def _module_name_juggles(src: str) -> set:
-    """Alias simples: X = OPENCODE_CONFIG  /  import ... as X."""
+    """Alias simples y variables derivadas de rutas protegidas (p.ej. expanduser/join)."""
     names = set(PROTECTED_TOKENS)
     tree = ast.parse(src)
     for node in ast.walk(tree):
-        if isinstance(node, ast.Assign) and isinstance(node.value, ast.Name) and node.value.id in PROTECTED_TOKENS:
-            for t in node.targets:
-                if isinstance(t, ast.Name):
-                    names.add(t.id)
-        if isinstance(node, ast.ImportFrom):
-            _ = node
+        if isinstance(node, ast.Assign):
+            is_prot_alias = (isinstance(node.value, ast.Name) and node.value.id in names) or _expr_mentions_protected_literal(node.value)
+            if is_prot_alias:
+                for t in node.targets:
+                    if isinstance(t, ast.Name):
+                        names.add(t.id)
     return names
 
 
@@ -168,6 +180,9 @@ def test_state_store_guard_blocks_protected_paths(tmp_path):
         assert ss.is_protected_path(protected)
         assert ss.is_protected_path(os.path.join(home, ".dsh", "settings.yaml"))
         assert ss.is_protected_path(os.path.join(home, ".hermes", "config.yaml"))
+        assert ss.is_protected_path(os.path.join(home, ".gemini", "config", "mcp_config.json"))
+        assert ss.is_protected_path(os.path.join(home, "ws", "SCRIPTS", "harness_mode.json"))
+        assert not ss.is_protected_path(os.path.join(home, ".gemini", "config", "mcp_config.full.json"))
         assert not ss.is_protected_path(os.path.join(home, "cache", "custom_apis.json"))
         assert not ss.is_protected_path(os.path.join(home, ".config", "floydia-suite", "managed-resources.json"))
 

@@ -180,6 +180,7 @@ DEFAULT_NODES: List[Dict[str, Any]] = [
         "type": "adb_android",
         "ip_env_key": "S30_TABLET_SMT550_IP",
         "default_ip": "192.168.1.75",
+        "fallback_ips": ["192.168.100.11"],
         "user_env_key": None,
         "default_user": None,
         "pass_env_key": None,
@@ -188,12 +189,29 @@ DEFAULT_NODES: List[Dict[str, Any]] = [
         "warning": None
     },
     {
+        "id": "chromecast",
+        "name": "Chromecast (Google Cast)",
+        "subtitle": "Reproductor Cast (HTTP :8008)",
+        "icon": "📺",
+        "enabled": False,
+        "order": 7,
+        "type": "chromecast",
+        "ip_env_key": "CHROMECAST_IP",
+        "default_ip": "192.168.1.215",
+        "user_env_key": None,
+        "default_user": None,
+        "pass_env_key": None,
+        "check_port": 8008,
+        "timeout": 8,
+        "warning": None
+    },
+    {
         "id": "hp15",
         "name": "Laptop HP15 (Local)",
         "subtitle": "Estación Principal Debian (Host Ejecutor)",
         "icon": "⚡",
         "enabled": False,
-        "order": 7,
+        "order": 8,
         "type": "localhost",
         "ip_env_key": "HP15_IP",
         "default_ip": "127.0.0.1",
@@ -510,6 +528,11 @@ class NodeCardWidget(QFrame):
         self.lbl_order.setText(f"#{order_num}")
 
     def update_ping_result(self, res: dict):
+        active_ip = res.get("ip")
+        if active_ip:
+            port = self.node.get("check_port")
+            port_str = f" · Port: {port}" if port else ""
+            self.lbl_sub.setText(f"{self.node.get('subtitle', '')} [{active_ip}{port_str}]")
         if res.get("ping_ok"):
             lat = res.get("latency_ms", 0)
             self.lbl_ping.setText(f"🟢 {lat}ms")

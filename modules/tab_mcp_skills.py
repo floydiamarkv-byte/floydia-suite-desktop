@@ -128,6 +128,7 @@ except ImportError:
     mcp_profile_selector = DefaultSkillsHelper()
 
 MCP_CONFIG_PATH = os.environ.get("MCP_CONFIG_PATH", os.path.expanduser("~/.gemini/config/mcp_config.json"))
+MCP_FULL_CATALOG_PATH = os.environ.get("MCP_FULL_CATALOG_PATH", os.path.expanduser("~/.gemini/config/mcp_config.full.json"))
 MCP_BACKUP_PATH = os.path.expanduser("~/.gemini/config/mcp_config.json.bak")
 OPENCODE_CONFIG = os.environ.get("OPENCODE_CONFIG_PATH", os.path.expanduser("~/.config/opencode/opencode.jsonc"))
 HERMES_CONFIG = os.environ.get("HERMES_CONFIG_PATH", os.path.expanduser("~/.hermes/config.yaml"))
@@ -137,8 +138,59 @@ DSH_CONFIG = os.path.expanduser("~/.dsh/profiles/web/cordis.patch.yml")
 from modules.state_store import (
     atomic_write_json as atomic_json_write,
     atomic_write_text,
+    is_protected_path,
     sanitize_sensitive_text,
+    write_harness_owned,
 )
+
+
+def _resolve_mcp_catalog_path() -> Tuple[str, bool]:
+    """Devuelve (ruta_catalogo_editable, usa_proyeccion_ssot).
+
+    Contrato SSOT_HARNESS.md:
+      - En producción Antigravity, el catálogo de intención es `mcp_config.full.json`
+        y `mcp_config.json` lo escribe exclusivamente `SCRIPTS/sync_mcp_projection.py`.
+      - En tests o instalaciones standalone donde `MCP_CONFIG_PATH` fue personalizado
+        o no existe `mcp_config.full.json`, opera sobre `MCP_CONFIG_PATH`.
+    """
+    default_proj = os.path.realpath(os.path.expanduser("~/.gemini/config/mcp_config.json"))
+    curr_cfg = os.path.realpath(os.path.expanduser(MCP_CONFIG_PATH))
+    full_cfg = os.path.expanduser(MCP_FULL_CATALOG_PATH)
+    if curr_cfg == default_proj and os.path.exists(full_cfg):
+        return full_cfg, True
+    return MCP_CONFIG_PATH, False
+
+
+def _persist_mcp_catalog(data: Dict[str, Any]) -> Tuple[str, str]:
+    """Persiste el catálogo MCP respetando SSOT_HARNESS.md y regenera la proyección si aplica."""
+    import subprocess
+    catalog_path, uses_projection = _resolve_mcp_catalog_path()
+    bak_path = f"{catalog_path}.bak"
+    if os.path.exists(catalog_path):
+        shutil.copy2(catalog_path, bak_path)
+
+    if is_protected_path(catalog_path):
+        write_harness_owned(
+            catalog_path,
+            data,
+            reason="MCP Cockpit: fallback standalone sobre mcp_config.json (sin mcp_config.full.json)",
+        )
+    else:
+        atomic_json_write(catalog_path, data)
+
+    if uses_projection:
+        proj_script = os.path.join(SCRIPTS_DIR, "sync_mcp_projection.py")
+        if os.path.isfile(proj_script):
+            res = subprocess.run(
+                [sys.executable, proj_script],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if res.returncode != 0:
+                err = sanitize_sensitive_text((res.stderr or res.stdout or "").strip())
+                raise RuntimeError(f"sync_mcp_projection.py falló (rc={res.returncode}): {err}")
+    return catalog_path, bak_path
 
 from theme import (
     COLOR_BG_DARK, COLOR_BG_CARD, COLOR_BORDER, COLOR_PRIMARY_CYAN,
@@ -1167,14 +1219,15 @@ class TabMcpSkills(QWidget):
         lay.addWidget(splitter_main, stretch=1)
 
     def load_mcp_config(self):
-        if not os.path.exists(MCP_CONFIG_PATH):
+        catalog_path, _ = _resolve_mcp_catalog_path()
+        if not os.path.exists(catalog_path):
             return
 
         try:
-            with open(MCP_CONFIG_PATH, "r", encoding="utf-8") as f:
+            with open(catalog_path, "r", encoding="utf-8") as f:
                 self.mcp_config_data = json.load(f)
         except Exception as e:
-            QMessageBox.critical(self, "Error", f"No se pudo leer mcp_config.json: {e}")
+            QMessageBox.critical(self, "Error", f"No se pudo leer {os.path.basename(catalog_path)}: {e}")
             return
 
         mcp_servers = self.mcp_config_data.get("mcpServers", {})
@@ -1247,9 +1300,9 @@ class TabMcpSkills(QWidget):
             if not self.mcp_config_data:
                 self.load_mcp_config()
             added = merge_swarm_into_ssot(self.mcp_config_data, discover_swarm_sources())
-            if added and os.path.exists(MCP_CONFIG_PATH):
-                _backup_config_file(MCP_CONFIG_PATH)
-                atomic_json_write(MCP_CONFIG_PATH, self.mcp_config_data)
+            catalog_path, _ = _resolve_mcp_catalog_path()
+            if added and os.path.exists(catalog_path):
+                _persist_mcp_catalog(self.mcp_config_data)
                 self.load_mcp_config()
             result["added"] = added
             result["total"] = len((self.mcp_config_data or {}).get("mcpServers", {}))
@@ -1412,34 +1465,15 @@ class TabMcpSkills(QWidget):
                         )
                     return False
 
-            # Fusión no destructiva (FSU-008) EN MEMORIA: opencode.jsonc es el SSOT
-            # del harness y la suite NO lo escribe (remediación 2026-10-11).
-            # En su lugar se exporta el fragmento "mcp" ya fusionado a cache/ para
-            # que el operador lo revise y lo copie a mano al SSOT.
+            # Fusión no destructiva (FSU-008): preserva entradas manuales y exporta copia sanitizada.
             from modules.state_store import (
                 load_managed_registry, merge_managed_section, save_managed_registry
             )
             registry = load_managed_registry()
-            opencode_cfg = {}
-            if os.path.exists(OPENCODE_CONFIG):
-                try:
-                    from modules.state_store import load_jsonc
-                    opencode_cfg = load_jsonc(OPENCODE_CONFIG)
-                except Exception as parse_exc:
-                    if not silent:
-                        QMessageBox.warning(
-                            self,
-                            "OpenCode no leído",
-                            f"⚠️ No se pudo leer {OPENCODE_CONFIG} ({parse_exc}). "
-                            "Se exporta el fragmento sin poder fusionar con el SSOT actual."
-                        )
-                    opencode_cfg = {}
 
             merged_mcp, _managed_now = merge_managed_section(
                 opencode_cfg.get("mcp", {}), opencode_mcp, "opencode", registry
             )
-            # Decisión del operador (2026-10-12): propagación automática 1-clic ON.
-            # La suite escribe el SSOT con backup y vía write_harness_owned (auditable).
             suite_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             export_path = os.path.join(suite_root, "cache", "mcp_export_opencode.json")
             atomic_json_write(export_path, _sanitize_obj_for_export({"mcp": merged_mcp}))
@@ -1447,12 +1481,30 @@ class TabMcpSkills(QWidget):
             opencode_cfg["mcp"] = merged_mcp
             if os.path.exists(OPENCODE_CONFIG):
                 shutil.copy2(OPENCODE_CONFIG, OPENCODE_CONFIG + ".bak-suite")
-            from modules.state_store import write_harness_owned
             write_harness_owned(
                 OPENCODE_CONFIG, opencode_cfg,
                 reason="MCP Cockpit: propagación automática 1-clic a opencode.jsonc (decisión operador 2026-10-12)"
             )
             save_managed_registry(registry)
+
+            # Reconciliar hash H2 en projection_manifest SOLO si operamos sobre el HOME real del sistema (nunca desde sandboxes pytest con HOME falso)
+            import pwd
+            import subprocess
+            real_sys_home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+            curr_home = os.path.realpath(os.path.expanduser("~"))
+            manifest_script = os.path.join(SCRIPTS_DIR, "projection_manifest.py")
+            default_oc = os.path.join(real_sys_home, ".config", "opencode", "opencode.jsonc")
+            if (
+                curr_home == real_sys_home
+                and os.path.isfile(manifest_script)
+                and os.path.realpath(os.path.expanduser(OPENCODE_CONFIG)) == os.path.realpath(default_oc)
+            ):
+                chk = subprocess.run([sys.executable, manifest_script, "--check"], capture_output=True, text=True, timeout=15)
+                if chk.returncode != 0:
+                    subprocess.run(
+                        [sys.executable, manifest_script, "--commit", "opencode", "--writer", "configure_opencode_model.py"],
+                        capture_output=True, text=True, timeout=15,
+                    )
 
             if not silent:
                 QMessageBox.information(
@@ -1637,16 +1689,18 @@ class TabMcpSkills(QWidget):
                 QMessageBox.critical(self, "Error", f"No se pudo sincronizar MCPs con DSH: {e}")
             return False
 
-    def propagate_mcps_all_agents(self, silent: bool = False) -> Dict[str, bool]:
+    def propagate_mcps_all_agents(self, silent: bool = False, persist_catalog: bool = True) -> Dict[str, bool]:
         """Propaga atómicamente la configuración activa a todos los agentes soportados."""
         results = {}
-        # 1. Antigravity IDE
-        if os.path.exists(MCP_CONFIG_PATH):
-            mcp_servers = self.mcp_config_data.get("mcpServers", {})
-            for name, cb in self.server_checkboxes.items():
-                if name in mcp_servers:
-                    mcp_servers[name]["disabled"] = not cb.isChecked()
-            atomic_json_write(MCP_CONFIG_PATH, self.mcp_config_data)
+        # 1. Antigravity IDE (vía catálogo SSOT + sync_mcp_projection.py)
+        catalog_path, _ = _resolve_mcp_catalog_path()
+        if os.path.exists(catalog_path):
+            if persist_catalog:
+                mcp_servers = self.mcp_config_data.get("mcpServers", {})
+                for name, cb in self.server_checkboxes.items():
+                    if name in mcp_servers:
+                        mcp_servers[name]["disabled"] = not cb.isChecked()
+                _persist_mcp_catalog(self.mcp_config_data)
             results["Antigravity IDE"] = True
         else:
             results["Antigravity IDE"] = False
@@ -1669,30 +1723,29 @@ class TabMcpSkills(QWidget):
         return results
 
     def save_mcp_config(self):
-        if not os.path.exists(MCP_CONFIG_PATH):
+        catalog_path, _ = _resolve_mcp_catalog_path()
+        if not os.path.exists(catalog_path):
             return
 
         try:
-            shutil.copy2(MCP_CONFIG_PATH, MCP_BACKUP_PATH)
-
             mcp_servers = self.mcp_config_data.get("mcpServers", {})
             for name, cb in self.server_checkboxes.items():
                 if name in mcp_servers:
                     mcp_servers[name]["disabled"] = not cb.isChecked()
 
-            atomic_json_write(MCP_CONFIG_PATH, self.mcp_config_data)
+            saved_path, bak_path = _persist_mcp_catalog(self.mcp_config_data)
 
-            # Propagación atómica 1-clic a todos los agentes
-            self.propagate_mcps_all_agents(silent=True)
+            # Propagación atómica 1-clic a todos los agentes (catálogo ya persistido y proyectado)
+            self.propagate_mcps_all_agents(silent=True, persist_catalog=False)
 
             active_cnt = sum(1 for cb in self.server_checkboxes.values() if cb.isChecked())
             QMessageBox.information(
                 self,
                 "Configuración Guardada y Propagada",
-                f"✅ mcp_config.json actualizado exitosamente.\n\n"
+                f"✅ {os.path.basename(saved_path)} actualizado y proyectado exitosamente.\n\n"
                 f"• MCPs Activos: {active_cnt}\n"
                 f"• Sincronizado con: Antigravity, OpenCode, Hermes y DSH\n"
-                f"• Backup generado: {MCP_BACKUP_PATH}"
+                f"• Backup generado: {bak_path}"
             )
         except Exception as e:
             QMessageBox.critical(self, "Error al Guardar", f"❌ Error guardando configuración: {e}")

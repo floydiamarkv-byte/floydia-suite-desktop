@@ -16,6 +16,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `assets/icons/btn_save.svg`) and host-role window badge (`FLOYDIA_HOST_ROLE`).
 - Regression test suite `tests/test_audit_production_2026_12.py` covering
   `FSU-AUD-01`..`FSU-AUD-10`.
+- Reboot Hub support for **Chromecast** (`type: "chromecast"`, `POST /setup/reboot`
+  on `:8008`, configurable via `CHROMECAST_IP`) and multi-subnet `fallback_ips` /
+  `candidate_ips` health checks in `restart_workspace_engine.py` and `tab_reboot.py`.
+- 60 s TTL cache in `sudo_manager.py` (`_sudoers_mtime`, `invalidate_sudo_cache`,
+  `force=False`) to avoid spawning `sudo -k -n true` on every UI refresh.
+- Regression tests in `tests/test_suite_updates_2026_12.py` covering the
+  `sudo_manager` TTL cache, Chromecast reboot flow, `fallback_ips`, and inline
+  `.env` comment parsing.
+
+### Changed
+- `restart_workspace_engine.py` now parses `.env` lines through
+  `modules._paths.resolve_env_line()` (with a quote-aware fallback for inline
+  comments).
+- Removed duplicate `ThreadPoolExecutor` import in `modules/tab_radar.py`.
+- `tab_reboot.py` updates each node subtitle dynamically with the active IP/port
+  reported by `check_node_health()`.
+- `tab_mcp_skills.py` now edits `~/.gemini/config/mcp_config.full.json` when
+  present and invokes `SCRIPTS/sync_mcp_projection.py` instead of overwriting
+  the projected `mcp_config.json` directly, removes a duplicate `opencode.jsonc`
+  read block, and guards `projection_manifest.py` reconciliation against
+  sandboxed `HOME` directories during automated tests.
+- `reset_agent_engines.py` now delegates OpenCode, Hermes, and DSH resets to
+  `SCRIPTS/agent_gear.py` when running inside a FloydIA workspace (with a
+  `0o600`, MCP-preserving `state_store` fallback for standalone clones).
+- `state_store.py` extends protected-path guards to `~/.gemini/config/mcp_config.json`
+  and `SCRIPTS/harness_mode.json`, and `assets/icon-256.png` / `assets/icon-512.png`
+  are now bundled in `assets/` (`139` automated tests passing).
 
 ### Fixed
 - `FSU-AUD-01`: Removed `sandbox-policy` and `approval` directives from

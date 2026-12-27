@@ -121,3 +121,72 @@ def test_read_launchers_registra_un_tenant_por_grupo_de_alias(tmp_path):
     assert set(out) == {"novamira-wattsaver", "novamira-gabriela"}
     assert out["novamira-gabriela"]["args"] == ["gabriela"]
     assert out["novamira-gabriela"]["_aliases"] == ["gabrielayejo", "gyejo"]
+
+
+def test_persist_mcp_catalog_prefers_full_ssot_and_runs_projection(tmp_path, monkeypatch):
+    """F-01: si existe mcp_config.full.json junto al mcp_config.json por defecto, edita full y proyecta."""
+    import json
+    import subprocess
+    fake_home = tmp_path / "home"
+    gcfg = fake_home / ".gemini" / "config"
+    gcfg.mkdir(parents=True)
+    proj_file = gcfg / "mcp_config.json"
+    full_file = gcfg / "mcp_config.full.json"
+    proj_file.write_text('{"mcpServers": {"a": {"command": "x"}}}\n', encoding="utf-8")
+    full_file.write_text('{"mcpServers": {"a": {"command": "x"}, "b": {"command": "y", "disabled": true}}}\n', encoding="utf-8")
+
+    fake_scripts = tmp_path / "scripts"
+    fake_scripts.mkdir()
+    sync_proj = fake_scripts / "sync_mcp_projection.py"
+    sync_proj.write_text("import sys; sys.exit(0)\n", encoding="utf-8")
+
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setattr(tms, "MCP_CONFIG_PATH", str(proj_file))
+    monkeypatch.setattr(tms, "MCP_FULL_CATALOG_PATH", str(full_file))
+    monkeypatch.setattr(tms, "SCRIPTS_DIR", str(fake_scripts))
+
+    calls = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda cmd, **kw: (calls.append(cmd) or subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")),
+    )
+
+    cat_path, uses_proj = tms._resolve_mcp_catalog_path()
+    assert uses_proj is True
+    assert cat_path == str(full_file)
+
+    new_data = {"mcpServers": {"a": {"command": "x"}, "b": {"command": "y", "disabled": False}}}
+    saved_path, _ = tms._persist_mcp_catalog(new_data)
+    assert saved_path == str(full_file)
+    assert json.loads(full_file.read_text(encoding="utf-8"))["mcpServers"]["b"]["disabled"] is False
+    # mcp_config.json NO fue sobreescrito directamente por la suite
+    assert "b" not in json.loads(proj_file.read_text(encoding="utf-8"))["mcpServers"]
+    assert any(str(sync_proj) in " ".join(map(str, c)) for c in calls)
+
+
+def test_reset_agent_engines_delegates_to_agent_gear_when_present(tmp_path, monkeypatch):
+    """F-02: reset_agent_engines delega en SCRIPTS/agent_gear.py si el SSOT está presente."""
+    import subprocess
+    from modules import reset_agent_engines as rae
+
+    fake_scripts = tmp_path / "SCRIPTS"
+    fake_scripts.mkdir()
+    (fake_scripts / "agent_gear.py").write_text("# stub\n", encoding="utf-8")
+    (fake_scripts / "harness_mode.json").write_text("{}\n", encoding="utf-8")
+
+    monkeypatch.setattr(rae, "scripts_dir", lambda: str(fake_scripts))
+    recorded = []
+    monkeypatch.setattr(
+        rae.subprocess,
+        "run",
+        lambda cmd, **kw: (recorded.append(cmd) or subprocess.CompletedProcess(cmd, 0, stdout="OK gear nvidia_long", stderr="")),
+    )
+
+    ok_oc, msg_oc = rae.reset_opencode()
+    ok_hm, _ = rae.reset_hermes()
+    ok_dsh, _ = rae.reset_dsh()
+    assert ok_oc and ok_hm and ok_dsh
+    assert "agent_gear.py" in msg_oc
+    assert len(recorded) == 3
+

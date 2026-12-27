@@ -12,11 +12,35 @@ import json
 import socket
 import subprocess
 import threading
+import urllib.error
+import urllib.request
 from typing import Dict, Any, List, Tuple, Callable, Optional
 
 WORKSPACE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENV_PATH = os.path.join(WORKSPACE_ROOT, ".env")
 CONFIG_PATH = os.path.join(WORKSPACE_ROOT, "SCRIPTS", "restart_nodes_config.json")
+
+
+def _parse_env_line_safe(line_str: str) -> Tuple[str, str]:
+    """Parsea una línea KEY=VAL eliminando comentarios inline fuera de comillas."""
+    try:
+        from modules._paths import resolve_env_line  # type: ignore
+        return resolve_env_line()(line_str)
+    except Exception:
+        try:
+            from _paths import resolve_env_line  # type: ignore
+            return resolve_env_line()(line_str)
+        except Exception:
+            k, v = line_str.split("=", 1)
+            k = k.strip()
+            v = v.strip()
+            if v and v[0] in ('"', "'"):
+                q = v[0]
+                end = v.find(q, 1)
+                v = v[1:end] if end != -1 else v[1:]
+            else:
+                v = v.split("#", 1)[0].strip()
+            return k, v
 
 
 def load_env_safely() -> Dict[str, str]:
@@ -30,10 +54,9 @@ def load_env_safely() -> Dict[str, str]:
                 line_str = line.strip()
                 if not line_str or line_str.startswith("#") or "=" not in line_str:
                     continue
-                parts = line_str.split("=", 1)
-                k = parts[0].strip()
-                v = parts[1].strip().strip('"').strip("'")
-                env_vars[k] = v
+                k, v = _parse_env_line_safe(line_str)
+                if k:
+                    env_vars[k] = v.strip().strip('"').strip("'")
     except Exception as e:
         print(f"[WARN] Error al leer .env: {e}", file=sys.stderr)
     return env_vars
@@ -60,6 +83,12 @@ def get_resolved_node(node: Dict[str, Any], env_map: Dict[str, str]) -> Dict[str
         return default_val
 
     resolved["ip"] = resolve_key(node.get("ip_env_key"), node.get("default_ip", "127.0.0.1"))
+    raw_fallbacks = node.get("fallback_ips") or []
+    candidates: List[str] = [resolved["ip"]]
+    for fb in raw_fallbacks:
+        if fb and fb not in candidates:
+            candidates.append(str(fb))
+    resolved["candidate_ips"] = candidates
     resolved["user"] = resolve_key(node.get("user_env_key"), node.get("default_user", "root"))
     resolved["password"] = resolve_key(node.get("pass_env_key"), "")
     return resolved
@@ -100,24 +129,50 @@ def check_tcp_port(ip: str, port: int, timeout_sec: float = 1.5) -> bool:
 
 
 def check_node_health(node: Dict[str, Any], env_map: Dict[str, str]) -> Dict[str, Any]:
-    """Realiza el Pre-Flight Health Check completo de un nodo."""
+    """Realiza el Pre-Flight Health Check completo de un nodo (soporta fallback_ips multi-subred)."""
     resolved = get_resolved_node(node, env_map)
-    ip = resolved["ip"]
+    candidates = resolved.get("candidate_ips") or [resolved["ip"]]
     port = node.get("check_port")
-    
-    is_ping_ok, latency = ping_host(ip)
-    is_port_ok = check_tcp_port(ip, port) if (is_ping_ok and port) else (is_ping_ok if not port else False)
-    
-    status_text = "ONLINE" if (is_ping_ok and (not port or is_port_ok)) else ("INACCESIBLE" if not is_ping_ok else "PUERTO CERRADO")
+
+    best_partial: Optional[Dict[str, Any]] = None
+    for cand_ip in candidates:
+        is_ping_ok, latency = ping_host(cand_ip)
+        is_port_ok = check_tcp_port(cand_ip, port) if (is_ping_ok and port) else (is_ping_ok if not port else False)
+        if is_ping_ok and (not port or is_port_ok):
+            return {
+                "id": node["id"],
+                "name": node["name"],
+                "ip": cand_ip,
+                "port": port,
+                "ping_ok": True,
+                "port_ok": True,
+                "latency_ms": latency,
+                "status": "ONLINE"
+            }
+        if is_ping_ok and best_partial is None:
+            best_partial = {
+                "id": node["id"],
+                "name": node["name"],
+                "ip": cand_ip,
+                "port": port,
+                "ping_ok": True,
+                "port_ok": False,
+                "latency_ms": latency,
+                "status": "PUERTO CERRADO"
+            }
+
+    if best_partial is not None:
+        return best_partial
+
     return {
         "id": node["id"],
         "name": node["name"],
-        "ip": ip,
+        "ip": candidates[0],
         "port": port,
-        "ping_ok": is_ping_ok,
-        "port_ok": is_port_ok,
-        "latency_ms": latency,
-        "status": status_text
+        "ping_ok": False,
+        "port_ok": False,
+        "latency_ms": -1.0,
+        "status": "INACCESIBLE"
     }
 
 
@@ -210,6 +265,10 @@ def execute_reboot_node(
     n_name = resolved["name"]
     n_type = resolved.get("type", "ssh_linux")
     ip = resolved["ip"]
+    if len(resolved.get("candidate_ips", [])) > 1:
+        health = check_node_health(node, env_map)
+        if health.get("ping_ok"):
+            ip = health["ip"]
     user = resolved["user"]
     pwd = resolved["password"]
     
@@ -361,6 +420,43 @@ def execute_reboot_node(
         except Exception as e:
             log(f"Error reiniciando {n_name} por ADB: {e}", "ERROR")
             return False, str(e)
+
+    # 4.8 Chromecast vía Cast HTTP API (:8008/setup/reboot)
+    elif n_type == "chromecast":
+        cast_port = int(node.get("check_port") or 8008)
+        url = f"http://{ip}:{cast_port}/setup/reboot"
+        req_timeout = min(int(node.get("timeout") or 8), 8)
+        try:
+            if _cancelled():
+                log(f"Reinicio cancelado antes de ejecutar en {n_name}.", "WARN")
+                return False, "Cancelado por el usuario"
+            log(f"Enviando POST de reinicio a {n_name} ({url})...", "INFO")
+            req = urllib.request.Request(
+                url,
+                data=b'{"params": "now"}',
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=req_timeout) as resp:
+                status = getattr(resp, "status", resp.getcode())
+                if 200 <= int(status) < 300:
+                    log(f"Orden de reinicio aceptada por {n_name} ({ip}:{cast_port}) [HTTP {status}].", "SUCCESS")
+                    return True, f"Reinicio enviado a {n_name} ({ip}:{cast_port})"
+                err_msg = f"HTTP {status} desde {url}"
+                log(f"Respuesta inesperada de {n_name}: {err_msg}", "ERROR")
+                return False, err_msg
+        except urllib.error.HTTPError as e:
+            err_msg = f"HTTP {e.code}: {e.reason}"
+            log(f"Error HTTP reiniciando {n_name} ({url}): {err_msg}", "ERROR")
+            return False, err_msg
+        except (urllib.error.URLError, TimeoutError) as e:
+            err_msg = str(e)
+            log(f"Error de red/timeout reiniciando {n_name} ({url}): {err_msg}", "ERROR")
+            return False, err_msg
+        except Exception as e:
+            err_msg = str(e)
+            log(f"Error reiniciando {n_name}: {err_msg}", "ERROR")
+            return False, err_msg
 
     # 5. Localhost HP15 (Debian 13 SysVinit / Sudo NOPASSWD)
     elif n_type == "localhost":

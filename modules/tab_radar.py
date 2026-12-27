@@ -28,7 +28,6 @@ import urllib.error
 import fcntl
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from concurrent.futures import ThreadPoolExecutor
 from PyQt6.QtCore import Qt, QSize, pyqtSignal, QThread, QObject, QTimer
 from PyQt6.QtGui import QFont, QColor, QCursor, QIcon
 from PyQt6.QtWidgets import (

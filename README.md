@@ -68,7 +68,7 @@
 * **Action Journal**: Registro de auditoría JSONL estructurado con marcas de tiempo y métricas de duración.
 
 ### 6. 🔄 Control de Infraestructura & Reboot Hub
-* **Orquestación de Nodos Homelab**: Monitor de salud y reinicio ordenado de Proxmox VE, Puntos de Acceso MikroTik, Routers y Hosts locales.
+* **Orquestación de Nodos Homelab**: Monitor de salud (con soporte multi-subred `fallback_ips`) y reinicio ordenado de Proxmox VE, Puntos de Acceso MikroTik, Routers, Chromecast (Google Cast `:8008`) y Hosts locales.
 * **Reinicio Seguro con Cuenta Regresiva**: Ventanas de confirmación y temporizador cancelable de 10 segundos para el host principal.
 
 ### 7. 📡 Diagnóstico de Red y Conectividad
