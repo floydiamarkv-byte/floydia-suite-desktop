@@ -350,7 +350,8 @@ class HealthCheckWorker(QThread):
                 self.signals.health_result.emit(n["id"], res)
                 status_color = "SUCCESS" if res.get("ping_ok") else "ERROR"
                 lat_str = f"{res.get('latency_ms', 0)}ms" if res.get("ping_ok") else "OFFLINE"
-                self.signals.log.emit(f"Nodo {n['name']} ({res.get('ip', n.get('default_ip'))}): {res.get('status', 'OFFLINE')} [{lat_str}]", status_color)
+                up_str = res.get("uptime") or "—"
+                self.signals.log.emit(f"Nodo {n['name']} ({res.get('ip', n.get('default_ip'))}): {res.get('status', 'OFFLINE')} [{lat_str}] · ⏱ uptime {up_str}", status_color)
             except Exception as exc:
                 self.signals.log.emit(f"❌ Error verificando {n.get('name')}: {exc}", "ERROR")
             time.sleep(0.04)
@@ -499,6 +500,12 @@ class NodeCardWidget(QFrame):
         self.lbl_ping.setStyleSheet("background-color: #1F364D; color: #94A3B8; font-size: 10px; font-weight: 700; border-radius: 4px; padding: 3px 6px;")
         layout.addWidget(self.lbl_ping)
 
+        # 5b. Badge de Uptime del nodo
+        self.lbl_uptime = QLabel("⏱ —")
+        self.lbl_uptime.setStyleSheet("background-color: #1F364D; color: #94A3B8; font-size: 10px; font-weight: 700; border-radius: 4px; padding: 3px 6px;")
+        self.lbl_uptime.setToolTip("Uptime del nodo (se actualiza con el Pre-Flight Health Check)")
+        layout.addWidget(self.lbl_uptime)
+
         # 6. Badge de Estado de Ejecución
         self.lbl_status = QLabel("⚪ PENDIENTE")
         self.lbl_status.setStyleSheet("background-color: #1F364D; color: #CBD5E1; font-size: 10px; font-weight: 700; border-radius: 4px; padding: 4px 8px;")
@@ -533,6 +540,13 @@ class NodeCardWidget(QFrame):
             port = self.node.get("check_port")
             port_str = f" · Port: {port}" if port else ""
             self.lbl_sub.setText(f"{self.node.get('subtitle', '')} [{active_ip}{port_str}]")
+        up = res.get("uptime")
+        if up:
+            self.lbl_uptime.setText(f"⏱ {up}")
+            if up != "—":
+                self.lbl_uptime.setStyleSheet("background-color: #0F2B45; color: #7DD3FC; font-size: 10px; font-weight: 700; border-radius: 4px; padding: 3px 6px;")
+            else:
+                self.lbl_uptime.setStyleSheet("background-color: #1F364D; color: #64748B; font-size: 10px; font-weight: 700; border-radius: 4px; padding: 3px 6px;")
         if res.get("ping_ok"):
             lat = res.get("latency_ms", 0)
             self.lbl_ping.setText(f"🟢 {lat}ms")

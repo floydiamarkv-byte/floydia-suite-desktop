@@ -128,6 +128,95 @@ def check_tcp_port(ip: str, port: int, timeout_sec: float = 1.5) -> bool:
         return False
 
 
+def _format_uptime(seconds: float) -> str:
+    """Formatea segundos de uptime en texto corto (ej.: 3d 04h / 5h 12m / 42m)."""
+    try:
+        total = int(max(0.0, float(seconds)))
+    except Exception:
+        return "\u2014"
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes = rem // 60
+    if days:
+        return f"{days}d {hours:02d}h"
+    if hours:
+        return f"{hours}h {minutes:02d}m"
+    return f"{minutes}m"
+
+
+def _routeros_uptime_seconds(txt: str) -> Optional[float]:
+    """Convierte el uptime de RouterOS (1w2d3h4m5s o 1w2d03:12:33) a segundos."""
+    import re as _re
+    if not txt:
+        return None
+    w = _re.search(r"(\d+)\s*w", txt)
+    d = _re.search(r"(\d+)\s*d", txt)
+    hms = _re.search(r"(\d+):(\d+):(\d+)", txt)
+    if hms:
+        h, m, s = (int(x) for x in hms.groups())
+    else:
+        hh = _re.search(r"(\d+)\s*h", txt)
+        mm = _re.search(r"(\d+)\s*m", txt)
+        ss = _re.search(r"(\d+)\s*s", txt)
+        h = int(hh.group(1)) if hh else 0
+        m = int(mm.group(1)) if mm else 0
+        s = int(ss.group(1)) if ss else 0
+    total = ((int(w.group(1)) if w else 0) * 604800
+             + (int(d.group(1)) if d else 0) * 86400
+             + h * 3600 + m * 60 + s)
+    return float(total)
+
+
+def get_node_uptime(node: Dict[str, Any], env_map: Dict[str, str], ip: Optional[str] = None) -> Tuple[Optional[float], str]:
+    """Lee el uptime del nodo segun su tipo (local, ADB, RouterOS o Linux por SSH).
+    Devuelve (segundos, texto); (None, "\u2014") si no se puede obtener."""
+    resolved = get_resolved_node(node, env_map)
+    n_type = resolved.get("type", "ssh_linux")
+    target_ip = ip or resolved["ip"]
+    user = resolved.get("user") or "root"
+    pwd = resolved.get("password") or ""
+    clean_env = _get_clean_env()
+    try:
+        if n_type == "localhost":
+            with open("/proc/uptime", "r") as fh:
+                secs = float(fh.read().split()[0])
+            return secs, _format_uptime(secs)
+
+        if n_type == "adb_android":
+            port = node.get("check_port") or 5555
+            target = f"{target_ip}:{port}"
+            subprocess.run(["adb", "connect", target], capture_output=True, text=True, timeout=8, env=clean_env)
+            res = subprocess.run(["adb", "-s", target, "shell", "cat", "/proc/uptime"],
+                                 capture_output=True, text=True, timeout=8, env=clean_env)
+            if res.returncode == 0 and res.stdout.strip():
+                secs = float(res.stdout.split()[0])
+                return secs, _format_uptime(secs)
+            return None, "\u2014"
+
+        ssh_base, extra_env = _build_ssh_base(user, target_ip, pwd, timeout_sec=4)
+        if n_type == "tplink":
+            ssh_base = ssh_base + list(_SSH_LEGACY_OPTS)
+        remote_cmd = "/system resource print" if n_type == "mikrotik" else "cat /proc/uptime"
+        res = subprocess.run(ssh_base + [f"{user}@{target_ip}", remote_cmd],
+                             capture_output=True, text=True, timeout=9,
+                             env={**clean_env, **extra_env})
+        out = (res.stdout or "") + "\n" + (res.stderr or "")
+        if n_type == "mikrotik":
+            import re as _re
+            m = _re.search(r"uptime:\s*(\S+)", out)
+            if m:
+                secs = _routeros_uptime_seconds(m.group(1))
+                if secs is not None:
+                    return secs, _format_uptime(secs)
+            return None, "\u2014"
+        if res.returncode == 0 and res.stdout.strip():
+            secs = float(res.stdout.split()[0])
+            return secs, _format_uptime(secs)
+    except Exception:
+        return None, "\u2014"
+    return None, "\u2014"
+
+
 def check_node_health(node: Dict[str, Any], env_map: Dict[str, str]) -> Dict[str, Any]:
     """Realiza el Pre-Flight Health Check completo de un nodo (soporta fallback_ips multi-subred)."""
     resolved = get_resolved_node(node, env_map)
@@ -139,6 +228,7 @@ def check_node_health(node: Dict[str, Any], env_map: Dict[str, str]) -> Dict[str
         is_ping_ok, latency = ping_host(cand_ip)
         is_port_ok = check_tcp_port(cand_ip, port) if (is_ping_ok and port) else (is_ping_ok if not port else False)
         if is_ping_ok and (not port or is_port_ok):
+            up_s, up_txt = get_node_uptime(node, env_map, cand_ip)
             return {
                 "id": node["id"],
                 "name": node["name"],
@@ -147,7 +237,9 @@ def check_node_health(node: Dict[str, Any], env_map: Dict[str, str]) -> Dict[str
                 "ping_ok": True,
                 "port_ok": True,
                 "latency_ms": latency,
-                "status": "ONLINE"
+                "status": "ONLINE",
+                "uptime": up_txt,
+                "uptime_s": up_s
             }
         if is_ping_ok and best_partial is None:
             best_partial = {
@@ -158,7 +250,9 @@ def check_node_health(node: Dict[str, Any], env_map: Dict[str, str]) -> Dict[str
                 "ping_ok": True,
                 "port_ok": False,
                 "latency_ms": latency,
-                "status": "PUERTO CERRADO"
+                "status": "PUERTO CERRADO",
+                "uptime": "\u2014",
+                "uptime_s": None
             }
 
     if best_partial is not None:
@@ -172,7 +266,9 @@ def check_node_health(node: Dict[str, Any], env_map: Dict[str, str]) -> Dict[str
         "ping_ok": False,
         "port_ok": False,
         "latency_ms": -1.0,
-        "status": "INACCESIBLE"
+        "status": "INACCESIBLE",
+        "uptime": "\u2014",
+        "uptime_s": None
     }
 
 
@@ -185,6 +281,16 @@ def _get_clean_env() -> Dict[str, str]:
     clean.pop("QT_PLUGIN_PATH", None)
     clean.pop("GTK_PATH", None)
     return clean
+
+
+# TP-Link EAP antiguo: solo acepta KEX legacy (diffie-hellman-group1-sha1) y ssh-rsa
+_SSH_LEGACY_OPTS = [
+    "-o", "KexAlgorithms=+diffie-hellman-group1-sha1,diffie-hellman-group14-sha1",
+    "-o", "HostKeyAlgorithms=+ssh-rsa",
+    "-o", "Ciphers=+aes128-cbc,3des-cbc",
+    "-o", "PubkeyAuthentication=no",
+    "-o", "PreferredAuthentications=password",
+]
 
 
 def _build_ssh_base(user: str, ip: str, pwd: str, timeout_sec: int = 6) -> Tuple[List[str], Dict[str, str]]:
@@ -372,6 +478,7 @@ def execute_reboot_node(
         try:
             log(f"Enviando solicitud de reinicio a TP-Link AP ({ip})...", "INFO")
             ssh_base, extra_env = _build_ssh_base(user, ip, pwd, timeout_sec=4)
+            ssh_base = ssh_base + list(_SSH_LEGACY_OPTS)
             ssh_cmd = ssh_base + [f"{user}@{ip}", "reboot || /sbin/reboot"]
             sub_env = {**clean_env, **extra_env}
             
@@ -397,9 +504,19 @@ def execute_reboot_node(
         target = f"{ip}:{adb_port}"
         try:
             log(f"Conectando vía ADB a {n_name} ({target})...", "INFO")
-            res = subprocess.run(["adb", "connect", target], capture_output=True, text=True, timeout=12, env=clean_env)
-            if "connected" not in (res.stdout + res.stderr).lower():
-                err_msg = (res.stdout + res.stderr).strip() or "sin respuesta de adb connect"
+            subprocess.run(["adb", "disconnect", target], capture_output=True, text=True, timeout=6, env=clean_env)
+            out_conn = ""
+            for intento in (1, 2, 3):
+                res = subprocess.run(["adb", "connect", target], capture_output=True, text=True, timeout=12, env=clean_env)
+                out_conn = (res.stdout or "") + (res.stderr or "")
+                if "connected" in out_conn.lower() and "failed" not in out_conn.lower():
+                    break
+                log(f"Intento {intento}/3 de adb connect falló: {out_conn.strip()[:120]}", "WARN")
+                time.sleep(2)
+            if "connected" not in out_conn.lower() or "failed" in out_conn.lower():
+                err_msg = out_conn.strip() or "sin respuesta de adb connect"
+                if "no route to host" in err_msg.lower() or "timed out" in err_msg.lower() or "host is down" in err_msg.lower():
+                    err_msg += " — el tablet está offline o con WiFi dormido (desbloquear/encender pantalla o revisar IP)"
                 log(f"Fallo adb connect hacia {target}: {err_msg}", "ERROR")
                 return False, err_msg
             log(f"Sesión ADB establecida con {n_name}. Enviando 'adb reboot'...", "INFO")
