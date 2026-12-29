@@ -5,6 +5,7 @@ Controla las carpetas espejo en /mnt/nas_nfs/CLOUD/ gobernadas por SCRIPTS/cloud
 Solo descarga archivos bajo demanda (espejo de metadatos), nunca rsync masivo.
 """
 
+import configparser
 import os
 import re
 import shutil
@@ -137,6 +138,39 @@ def list_rclone_remotes() -> Set[str]:
         }
     except Exception:
         return set()
+
+
+RCLONE_CONF_PATH = Path.home() / ".config" / "rclone" / "rclone.conf"
+SUPPORTED_CLOUD_TYPES = {"drive", "onedrive", "dropbox", "mega"}
+
+
+def get_rclone_remotes_meta(conf_path: Optional[Path] = None) -> Dict[str, Dict[str, Any]]:
+    """Lee metadatos de remotes desde rclone.conf SIN exponer nunca token ni pass."""
+    path = conf_path if conf_path is not None else RCLONE_CONF_PATH
+    meta: Dict[str, Dict[str, Any]] = {}
+    if not path.is_file():
+        return meta
+    cfg = configparser.ConfigParser(interpolation=None)
+    try:
+        cfg.read(path, encoding="utf-8")
+    except Exception:
+        return meta
+    aliases: Dict[str, str] = {}
+    for section in cfg.sections():
+        rtype = cfg[section].get("type", "").strip().lower()
+        if rtype == "alias":
+            raw_target = cfg[section].get("remote", "").strip()
+            target = raw_target.split(":", 1)[0].strip()
+            aliases[section] = target
+            meta[section] = {"type": "alias", "authenticated": False, "target": target}
+        else:
+            has_token = bool(cfg[section].get("token", "").strip())
+            has_pass = bool(cfg[section].get("pass", "").strip())
+            meta[section] = {"type": rtype, "authenticated": has_token or has_pass}
+    for name, target in aliases.items():
+        if target in meta:
+            meta[name]["authenticated"] = bool(meta[target].get("authenticated", False))
+    return meta
 
 
 def get_mounted_paths() -> Set[str]:
@@ -386,16 +420,30 @@ class RcloneActionWorker(CancellableThread):
         mounted_after = sorted(mounted_set)
         if not msg:
             cnt_mnt = 0
+            cnt_auth_ok = 0
             cnt_pend = 0
+            ssot_remotes = {str(e.get("remote", "")).strip().rstrip(":") for e in mounts}
+            meta = get_rclone_remotes_meta()
             for entry in mounts:
+                rem = str(entry.get("remote", "")).strip().rstrip(":")
                 mp = _safe_mount_point(str(entry.get("alias", "")), base_dir)
                 if mp is not None and is_path_healthy_mount(str(mp), mounted_set):
                     cnt_mnt += 1
-                elif entry.get("remote") not in configured:
+                elif rem in configured:
+                    cnt_auth_ok += 1
+                else:
                     cnt_pend += 1
+            extra_auth = sum(
+                1
+                for rname, info in meta.items()
+                if rname not in ssot_remotes
+                and info.get("authenticated")
+                and info.get("type") in SUPPORTED_CLOUD_TYPES
+            )
             msg = (
                 f"Base: {base_dir} · Montadas: {cnt_mnt}/{len(mounts)} · "
-                f"Pendientes OAuth: {cnt_pend} · Modo: VFS on-demand"
+                f"OAuth OK: {cnt_mnt + cnt_auth_ok} · Pendientes OAuth: {cnt_pend} · "
+                f"Extras en rclone.conf: {extra_auth}"
             )
         if not self.is_cancelled() and not sys.is_finalizing():
             self.finished_action.emit(ssot, sorted(configured), mounted_after, msg)
@@ -521,6 +569,39 @@ class TabRclone(QWidget):
             "abre la URL en el perfil de Chrome correspondiente."
         )
 
+    def _register_in_ssot(self, remote: str, provider: str) -> None:
+        clean_remote = (remote or "").strip().rstrip(":")
+        if not REMOTE_NAME_RE.match(clean_remote):
+            self.lbl_info.setText(f"🛡 Remote inválido para SSOT: {clean_remote}")
+            return
+        ssot = load_ssot()
+        mounts = list(ssot.get("mounts", []))
+        if any(str(m.get("remote", "")).strip().rstrip(":") == clean_remote for m in mounts):
+            self.lbl_info.setText(f"ℹ Remote '{clean_remote}:' ya estaba registrado en SSOT.")
+            return
+        alias = clean_remote
+        existing_aliases = {str(m.get("alias", "")).strip() for m in mounts}
+        if alias in existing_aliases:
+            alias = f"{clean_remote}_cloud"
+        if not REMOTE_NAME_RE.match(alias):
+            self.lbl_info.setText(f"🛡 Alias inválido para SSOT: {alias}")
+            return
+        mounts.append({
+            "alias": alias,
+            "account": f"Detectado en rclone.conf ({provider})",
+            "remote": clean_remote,
+            "provider": provider if provider in SUPPORTED_CLOUD_TYPES else "drive",
+            "primary": False,
+            "autostart": False,
+        })
+        ssot["mounts"] = mounts
+        if save_ssot(ssot):
+            self._ssot = ssot
+            self.lbl_info.setText(f"✅ Remote '{clean_remote}:' registrado en SSOT como '{alias}'.")
+            self.refresh_remotes()
+        else:
+            self.lbl_info.setText(f"❌ No se pudo guardar SSOT para '{clean_remote}:'.")
+
     def _open_folder(self, mp: str) -> None:
         try:
             subprocess.Popen(
@@ -547,8 +628,18 @@ class TabRclone(QWidget):
         configured = set(configured_list)
         mounted = set(mounted_list)
         mounts: List[Dict[str, Any]] = list(ssot.get("mounts", []))
+        meta = get_rclone_remotes_meta()
+        ssot_remotes = {str(m.get("remote", "")).strip().rstrip(":") for m in mounts}
+        extra_remotes = [
+            (rname, info)
+            for rname, info in sorted(meta.items())
+            if rname not in ssot_remotes
+            and info.get("authenticated")
+            and info.get("type") in SUPPORTED_CLOUD_TYPES
+            and REMOTE_NAME_RE.match(rname)
+        ]
 
-        self.tbl.setRowCount(len(mounts))
+        self.tbl.setRowCount(len(mounts) + len(extra_remotes))
         primary_configured = 0
         primary_mounted = 0
 
@@ -559,6 +650,7 @@ class TabRclone(QWidget):
             is_primary = bool(entry.get("primary", False))
             is_auto = bool(entry.get("autostart", False))
             is_cfg = remote in configured
+            is_auth = bool(meta.get(remote, {}).get("authenticated", is_cfg))
             safe_mp = _safe_mount_point(alias, base_dir)
             mp = str(safe_mp) if safe_mp is not None else ""
             is_stale = bool(mp and mp in mounted and not is_path_healthy_mount(mp, mounted))
@@ -582,10 +674,10 @@ class TabRclone(QWidget):
                 st_text, st_color = "🟢 MONTADO", COLOR_SUCCESS
             elif is_stale:
                 st_text, st_color = "🟠 DESCONECTADO", COLOR_WARNING
-            elif not is_cfg:
+            elif not is_cfg or (remote in meta and not is_auth):
                 st_text, st_color = "🟡 PENDIENTE OAUTH", COLOR_WARNING
             else:
-                st_text, st_color = "⚪ DESMONTADO", COLOR_TEXT_MUTED
+                st_text, st_color = "✅ OAUTH OK · DESMONTADO", COLOR_PRIMARY_CYAN
             st = QTableWidgetItem(st_text)
             st.setForeground(QColor(st_color))
             st.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -595,9 +687,9 @@ class TabRclone(QWidget):
             sw.blockSignals(True)
             sw.setChecked(is_mnt)
             sw.blockSignals(False)
-            sw.setEnabled(is_cfg and safe_mp is not None)
+            sw.setEnabled(is_cfg and is_auth and safe_mp is not None)
             sw.setToolTip(
-                f"Montar/desmontar {mp}" if is_cfg else f"Requiere autorizar remote '{remote}:'"
+                f"Montar/desmontar {mp}" if (is_cfg and is_auth) else f"Requiere autorizar remote '{remote}:'"
             )
             sw.toggled.connect(lambda checked, a=alias: self._on_row_switch(a, checked))
             self.tbl.setCellWidget(r, 3, self._center_widget(sw))
@@ -610,7 +702,7 @@ class TabRclone(QWidget):
             chk_auto.toggled.connect(lambda checked, a=alias: self._on_autostart_toggled(a, checked))
             self.tbl.setCellWidget(r, 4, self._center_widget(chk_auto))
 
-            if is_cfg:
+            if is_cfg and is_auth:
                 btn_act = QPushButton("↗ Abrir")
                 btn_act.setEnabled(is_mnt)
                 btn_act.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -622,6 +714,38 @@ class TabRclone(QWidget):
                     lambda checked, a=alias, rem=remote, acc=account: self._copy_oauth_cmd(a, rem, acc)
                 )
             self.tbl.setCellWidget(r, 5, self._center_widget(btn_act))
+
+        for offset, (rname, info) in enumerate(extra_remotes):
+            r = len(mounts) + offset
+            rtype = str(info.get("type", "drive"))
+            item_name = QTableWidgetItem(f"{rname}\nDetectado en rclone.conf ({rtype})")
+            item_name.setToolTip(f"Remote autenticado no listado en {SSOT_PATH}")
+            self.tbl.setItem(r, 0, item_name)
+
+            item_rem = QTableWidgetItem(f"{rname}:")
+            item_rem.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.tbl.setItem(r, 1, item_rem)
+
+            st = QTableWidgetItem("🔵 OAUTH OK (NO EN SSOT)")
+            st.setForeground(QColor(COLOR_PRIMARY_CYAN))
+            st.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.tbl.setItem(r, 2, st)
+
+            sw = ToggleSwitch()
+            sw.setEnabled(False)
+            sw.setToolTip("Registra primero este remote en SSOT para habilitar montaje")
+            self.tbl.setCellWidget(r, 3, self._center_widget(sw))
+
+            chk_auto = QCheckBox()
+            chk_auto.setEnabled(False)
+            self.tbl.setCellWidget(r, 4, self._center_widget(chk_auto))
+
+            btn_reg = QPushButton("➕ Registrar en SSOT")
+            btn_reg.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_reg.clicked.connect(
+                lambda checked, rem=rname, prov=rtype: self._register_in_ssot(rem, prov)
+            )
+            self.tbl.setCellWidget(r, 5, self._center_widget(btn_reg))
 
         self.master_switch.blockSignals(True)
         self.master_switch.setChecked(primary_configured > 0 and primary_mounted == primary_configured)

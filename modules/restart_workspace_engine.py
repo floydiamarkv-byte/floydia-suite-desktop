@@ -5,7 +5,11 @@ Gestiona la verificación de estado (Pre-Flight Health Check) y el reinicio
 ordenado y seguro de los nodos de la infraestructura.
 """
 
+import base64
+import hashlib
+import http.cookiejar
 import os
+import re
 import sys
 import time
 import json
@@ -13,6 +17,7 @@ import socket
 import subprocess
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Dict, Any, List, Tuple, Callable, Optional
 
@@ -191,6 +196,9 @@ def get_node_uptime(node: Dict[str, Any], env_map: Dict[str, str], ip: Optional[
             if res.returncode == 0 and res.stdout.strip():
                 secs = float(res.stdout.split()[0])
                 return secs, _format_uptime(secs)
+            return None, "\u2014"
+
+        if n_type in ("tplink", "huawei_ont"):
             return None, "\u2014"
 
         ssh_base, extra_env = _build_ssh_base(user, target_ip, pwd, timeout_sec=4)
@@ -473,61 +481,154 @@ def execute_reboot_node(
             log(f"Error al enviar reboot a MikroTik {n_name}: {e}", "ERROR")
             return False, str(e)
 
-    # 4. TP-Link AP
+    # 4. TP-Link AP EAP110 v3 (HTTP Web UI; SSH mapea admin a perfil guest sin escritura)
     elif n_type == "tplink":
+        if not pwd:
+            err_msg = "Credencial S20_TPLINK_AP_PASS no configurada en .env"
+            log(f"Error TP-Link ({ip}): {err_msg}", "ERROR")
+            return False, err_msg
+        req_timeout = min(int(node.get("timeout") or 10), 12)
+        base_url = f"http://{ip}"
         try:
-            log(f"Enviando solicitud de reinicio a TP-Link AP ({ip})...", "INFO")
-            ssh_base, extra_env = _build_ssh_base(user, ip, pwd, timeout_sec=4)
-            ssh_base = ssh_base + list(_SSH_LEGACY_OPTS)
-            ssh_cmd = ssh_base + [f"{user}@{ip}", "reboot || /sbin/reboot"]
-            sub_env = {**clean_env, **extra_env}
-            
             if _cancelled():
                 log(f"Reinicio cancelado antes de ejecutar en {n_name}.", "WARN")
                 return False, "Cancelado por el usuario"
-            proc = subprocess.Popen(ssh_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=sub_env)
+            log(f"Autenticando por HTTP en TP-Link AP ({base_url})...", "INFO")
+            cj = http.cookiejar.CookieJar()
+            opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+            with opener.open(f"{base_url}/", timeout=req_timeout) as r0:
+                r0.read()
+            pw_md5 = hashlib.md5(pwd.encode("utf-8")).hexdigest().upper()
+            login_data = urllib.parse.urlencode({"username": user, "password": pw_md5}).encode("utf-8")
+            req_login = urllib.request.Request(
+                f"{base_url}/",
+                data=login_data,
+                method="POST",
+                headers={
+                    "X-Requested-With": "XMLHttpRequest",
+                    "Referer": f"{base_url}/",
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
+            )
+            with opener.open(req_login, timeout=req_timeout) as r_login:
+                r_login.read()
+            with opener.open(f"{base_url}/data/login.json", timeout=req_timeout) as r_chk:
+                chk_body = r_chk.read().decode("utf-8", "ignore")
             try:
-                proc.communicate(timeout=5)
-                log(f"Señal de reinicio enviada a TP-Link AP ({ip}).", "SUCCESS")
-                return True, "Reinicio enviado a TP-Link AP"
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                log(f"Socket de TP-Link cerrado (reinicio en proceso).", "SUCCESS")
-                return True, "Reinicio enviado a TP-Link AP"
+                chk_json = json.loads(chk_body)
+            except ValueError:
+                err_msg = "Respuesta inesperada en /data/login.json (login HTTP no confirmado)"
+                log(f"Error TP-Link ({ip}): {err_msg}", "ERROR")
+                return False, err_msg
+            if int(chk_json.get("error", -1)) != 0:
+                err_msg = f"Login HTTP rechazado por TP-Link (error={chk_json.get('error')})"
+                log(f"Error TP-Link ({ip}): {err_msg}", "ERROR")
+                return False, err_msg
+            if _cancelled():
+                log(f"Reinicio cancelado antes de ejecutar en {n_name}.", "WARN")
+                return False, "Cancelado por el usuario"
+            log(f"Sesión HTTP confirmada. Enviando reinicio a TP-Link AP ({ip})...", "INFO")
+            req_reboot = urllib.request.Request(
+                f"{base_url}/data/configReboot.json?_={int(time.time() * 1000)}",
+                method="GET",
+                headers={
+                    "X-Requested-With": "XMLHttpRequest",
+                    "Referer": f"{base_url}/",
+                },
+            )
+            with opener.open(req_reboot, timeout=req_timeout) as r_reb:
+                status = getattr(r_reb, "status", r_reb.getcode())
+                r_reb.read()
+            if 200 <= int(status) < 300:
+                log(f"Orden de reinicio aceptada por TP-Link AP ({ip}) [HTTP {status}].", "SUCCESS")
+                return True, f"Reinicio HTTP enviado a TP-Link AP ({ip})"
+            err_msg = f"HTTP {status} al invocar /data/configReboot.json"
+            log(f"Error TP-Link ({ip}): {err_msg}", "ERROR")
+            return False, err_msg
+        except (TimeoutError, socket.timeout) as e:
+            log(f"Timeout tras enviar reinicio HTTP a TP-Link AP ({ip}): {e}", "ERROR")
+            return False, f"Timeout HTTP en TP-Link AP: {e}"
+        except urllib.error.HTTPError as e:
+            err_msg = f"HTTP {e.code}: {e.reason}"
+            log(f"Error HTTP en TP-Link AP ({ip}): {err_msg}", "ERROR")
+            return False, err_msg
         except Exception as e:
-            log(f"Aviso TP-Link: {e}. Se continúa con la secuencia.", "WARN")
-            return True, "Reinicio TP-Link emitido"
+            err_msg = str(e)
+            log(f"Error reiniciando TP-Link AP ({ip}): {err_msg}", "ERROR")
+            return False, err_msg
 
     # 4.5 Tablet Android vía ADB over network (SM-T550)
     elif n_type == "adb_android":
         adb_port = node.get("check_port") or 5555
         target = f"{ip}:{adb_port}"
         try:
-            log(f"Conectando vía ADB a {n_name} ({target})...", "INFO")
-            subprocess.run(["adb", "disconnect", target], capture_output=True, text=True, timeout=6, env=clean_env)
-            out_conn = ""
-            for intento in (1, 2, 3):
-                res = subprocess.run(["adb", "connect", target], capture_output=True, text=True, timeout=12, env=clean_env)
-                out_conn = (res.stdout or "") + (res.stderr or "")
-                if "connected" in out_conn.lower() and "failed" not in out_conn.lower():
-                    break
-                log(f"Intento {intento}/3 de adb connect falló: {out_conn.strip()[:120]}", "WARN")
-                time.sleep(2)
-            if "connected" not in out_conn.lower() or "failed" in out_conn.lower():
-                err_msg = out_conn.strip() or "sin respuesta de adb connect"
-                if "no route to host" in err_msg.lower() or "timed out" in err_msg.lower() or "host is down" in err_msg.lower():
-                    err_msg += " — el tablet está offline o con WiFi dormido (desbloquear/encender pantalla o revisar IP)"
-                log(f"Fallo adb connect hacia {target}: {err_msg}", "ERROR")
+            log(f"Verificando sesión ADB con {n_name} ({target})...", "INFO")
+            st_res = subprocess.run(
+                ["adb", "-s", target, "get-state"],
+                capture_output=True, text=True, timeout=6, env=clean_env,
+            )
+            st_out = ((st_res.stdout or "") + " " + (st_res.stderr or "")).strip().lower()
+            if "unauthorized" in st_out:
+                err_msg = "ADB no autorizado: acepta la clave RSA en la pantalla de la tablet"
+                log(f"Error ADB ({target}): {err_msg}", "ERROR")
                 return False, err_msg
-            log(f"Sesión ADB establecida con {n_name}. Enviando 'adb reboot'...", "INFO")
+            if st_res.returncode != 0 or "device" not in (st_res.stdout or "").strip().lower():
+                log(f"Sesión no activa; conectando vía 'adb connect {target}'...", "INFO")
+                out_conn = ""
+                for intento in (1, 2, 3):
+                    res = subprocess.run(["adb", "connect", target], capture_output=True, text=True, timeout=12, env=clean_env)
+                    out_conn = ((res.stdout or "") + " " + (res.stderr or "")).strip()
+                    low_conn = out_conn.lower()
+                    if "unauthorized" in low_conn:
+                        err_msg = "ADB no autorizado: acepta la clave RSA en la pantalla de la tablet"
+                        log(f"Error ADB ({target}): {err_msg}", "ERROR")
+                        return False, err_msg
+                    if "connected" in low_conn and "failed" not in low_conn and "cannot" not in low_conn:
+                        break
+                    log(f"Intento {intento}/3 de adb connect falló: {out_conn[:120]}", "WARN")
+                    time.sleep(2)
+                low_conn = out_conn.lower()
+                if "connected" not in low_conn or "failed" in low_conn or "cannot" in low_conn:
+                    err_msg = out_conn or "sin respuesta de adb connect"
+                    if "no route to host" in low_conn or "timed out" in low_conn or "host is down" in low_conn:
+                        err_msg += " — el tablet está offline o con WiFi dormido (desbloquear/encender pantalla o revisar IP)"
+                    log(f"Fallo adb connect hacia {target}: {err_msg}", "ERROR")
+                    return False, err_msg
+                st_res2 = subprocess.run(
+                    ["adb", "-s", target, "get-state"],
+                    capture_output=True, text=True, timeout=6, env=clean_env,
+                )
+                st_out2 = ((st_res2.stdout or "") + " " + (st_res2.stderr or "")).strip().lower()
+                if "unauthorized" in st_out2:
+                    err_msg = "ADB no autorizado: acepta la clave RSA en la pantalla de la tablet"
+                    log(f"Error ADB ({target}): {err_msg}", "ERROR")
+                    return False, err_msg
+                if st_res2.returncode != 0 or "device" not in (st_res2.stdout or "").strip().lower():
+                    err_msg = f"Estado ADB inválido tras conectar: {st_out2 or 'desconocido'}"
+                    log(f"Error ADB ({target}): {err_msg}", "ERROR")
+                    return False, err_msg
+            else:
+                log(f"Sesión ADB activa reutilizada para {n_name} ({target}).", "INFO")
+
+            log(f"Enviando 'adb reboot' a {n_name} ({target})...", "INFO")
             subprocess.run(["adb", "-s", target, "shell", "input", "keyevent", "KEYCODE_WAKEUP"], capture_output=True, timeout=6, env=clean_env)
             res = subprocess.run(["adb", "-s", target, "reboot"], capture_output=True, text=True, timeout=12, env=clean_env)
-            out_text = (res.stdout + res.stderr).strip()
-            if res.returncode == 0 or "error" not in out_text.lower():
+            out_text = ((res.stdout or "") + " " + (res.stderr or "")).strip()
+            if res.returncode == 0 or _is_reboot_disconnect(out_text, res.returncode):
                 log(f"Orden de reinicio enviada a {n_name} vía ADB.", "SUCCESS")
                 return True, f"Reinicio ADB enviado a {n_name}"
-            log(f"Error en adb reboot hacia {n_name}: {out_text or res.returncode}", "ERROR")
-            return False, out_text or f"Código de retorno {res.returncode}"
+            log(f"'adb reboot' devolvió código {res.returncode} ({out_text[:120]}); probando fallback 'svc power reboot'...", "WARN")
+            res_fb = subprocess.run(
+                ["adb", "-s", target, "shell", "svc", "power", "reboot"],
+                capture_output=True, text=True, timeout=12, env=clean_env,
+            )
+            fb_text = ((res_fb.stdout or "") + " " + (res_fb.stderr or "")).strip()
+            if res_fb.returncode == 0 or _is_reboot_disconnect(fb_text, res_fb.returncode):
+                log(f"Orden de reinicio enviada a {n_name} vía 'svc power reboot'.", "SUCCESS")
+                return True, f"Reinicio ADB (svc power reboot) enviado a {n_name}"
+            err_msg = fb_text or out_text or f"Código de retorno {res_fb.returncode}"
+            log(f"Error reiniciando {n_name} por ADB: {err_msg}", "ERROR")
+            return False, err_msg
         except subprocess.TimeoutExpired:
             log(f"La conexión ADB se cerró (reinicio en curso en {n_name}).", "SUCCESS")
             return True, f"Reinicio enviado a {n_name} (conexión cerrada)"
@@ -537,6 +638,104 @@ def execute_reboot_node(
         except Exception as e:
             log(f"Error reiniciando {n_name} por ADB: {e}", "ERROR")
             return False, str(e)
+
+    # 4.6 ONT Huawei CANTV (HG8245W5-6T · HTTP CGI con token CSRF)
+    elif n_type == "huawei_ont":
+        if not pwd:
+            err_msg = "Credencial S19_HUAWEI_CANTV_PASS no configurada en .env"
+            log(f"Error ONT Huawei ({ip}): {err_msg}", "ERROR")
+            return False, err_msg
+        req_timeout = min(int(node.get("timeout") or 12), 15)
+        base_url = f"http://{ip}"
+        try:
+            if _cancelled():
+                log(f"Reinicio cancelado antes de ejecutar en {n_name}.", "WARN")
+                return False, "Cancelado por el usuario"
+            log(f"Solicitando token de login a ONT Huawei ({base_url})...", "INFO")
+            cj = http.cookiejar.CookieJar()
+            opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+            req_tok = urllib.request.Request(f"{base_url}/asp/GetRandCount.asp", method="POST", data=b"")
+            with opener.open(req_tok, timeout=req_timeout) as r_tok:
+                tok = r_tok.read().decode("utf-8", "ignore").lstrip("\ufeff").strip()
+            if not tok:
+                err_msg = "No se obtuvo token desde /asp/GetRandCount.asp"
+                log(f"Error ONT Huawei ({ip}): {err_msg}", "ERROR")
+                return False, err_msg
+            pw_b64 = base64.b64encode(pwd.encode("utf-8")).decode("ascii")
+            form = urllib.parse.urlencode({
+                "UserName": user,
+                "PassWord": pw_b64,
+                "Language": "english",
+                "x.X_HW_Token": tok,
+            }).encode("utf-8")
+            req_login = urllib.request.Request(
+                f"{base_url}/login.cgi",
+                data=form,
+                method="POST",
+                headers={
+                    "Cookie": "body:Language:english:id=-1",
+                    "Referer": f"{base_url}/",
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
+            )
+            with opener.open(req_login, timeout=req_timeout) as r_login:
+                r_login.read()
+            cfg_url = f"{base_url}/html/ssmp/cfgfile/cfgfile.asp"
+            with opener.open(cfg_url, timeout=req_timeout) as r_cfg:
+                cfg_html = r_cfg.read().decode("utf-8", "ignore")
+            m = re.search(r'id="hwonttoken"[^>]*value="([^"]+)"', cfg_html, re.I) or re.search(
+                r'name="onttoken"[^>]*value="([^"]+)"', cfg_html, re.I
+            )
+            if not m:
+                err_msg = "Login Huawei rechazado o token CSRF (hwonttoken) no encontrado"
+                log(f"Error ONT Huawei ({ip}): {err_msg}", "ERROR")
+                return False, err_msg
+            hw_token = m.group(1)
+            if _cancelled():
+                log(f"Reinicio cancelado antes de ejecutar en {n_name}.", "WARN")
+                return False, "Cancelado por el usuario"
+            log(f"Sesión confirmada. Enviando DBSave + ResetBoard a ONT Huawei ({ip})...", "WARN")
+            reboot_url = (
+                f"{base_url}/html/ssmp/cfgfile/set.cgi"
+                "?x=InternetGatewayDevice.X_HW_DEBUG.SSP.DBSave"
+                "&y=InternetGatewayDevice.X_HW_DEBUG.SMP.DM.ResetBoard"
+                "&RequestFile=html/ssmp/cfgfile/cfgfile.asp"
+            )
+            reb_data = urllib.parse.urlencode({"x.X_HW_Token": hw_token}).encode("utf-8")
+            req_reb = urllib.request.Request(
+                reboot_url,
+                data=reb_data,
+                method="POST",
+                headers={
+                    "Referer": cfg_url,
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
+            )
+            try:
+                with opener.open(req_reb, timeout=req_timeout) as r_reb:
+                    status = getattr(r_reb, "status", r_reb.getcode())
+                    r_reb.read()
+                if 200 <= int(status) < 300:
+                    log(f"Orden de reinicio aceptada por ONT Huawei ({ip}) [HTTP {status}].", "SUCCESS")
+                    return True, f"Reinicio HTTP enviado a ONT Huawei ({ip})"
+                err_msg = f"HTTP {status} al invocar ResetBoard"
+                log(f"Error ONT Huawei ({ip}): {err_msg}", "ERROR")
+                return False, err_msg
+            except (TimeoutError, socket.timeout, urllib.error.URLError) as e_reb:
+                if _is_reboot_disconnect(str(e_reb), 1) or isinstance(e_reb, (TimeoutError, socket.timeout)):
+                    log(f"ONT Huawei ({ip}) cerró la conexión (reinicio en curso).", "SUCCESS")
+                    return True, f"Reinicio enviado a ONT Huawei ({ip}, conexión cerrada)"
+                err_msg = str(e_reb)
+                log(f"Error de red reiniciando ONT Huawei ({ip}): {err_msg}", "ERROR")
+                return False, err_msg
+        except urllib.error.HTTPError as e:
+            err_msg = f"HTTP {e.code}: {e.reason}"
+            log(f"Error HTTP en ONT Huawei ({ip}): {err_msg}", "ERROR")
+            return False, err_msg
+        except Exception as e:
+            err_msg = str(e)
+            log(f"Error reiniciando ONT Huawei ({ip}): {err_msg}", "ERROR")
+            return False, err_msg
 
     # 4.8 Chromecast vía Cast HTTP API (:8008/setup/reboot)
     elif n_type == "chromecast":

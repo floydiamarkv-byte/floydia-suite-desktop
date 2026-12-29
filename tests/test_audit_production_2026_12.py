@@ -212,32 +212,50 @@ def test_all_cleaner_and_optimizer_subprocesses_enforce_timeout_and_noninteracti
                 assert "timeout" in kw_names, f"subprocess.run sin timeout en tab_optimizer.py:{node.lineno}"
 
 
-def test_tplink_reboot_unpacks_ssh_base_and_passes_env(monkeypatch):
-    """FSU-AUD-05: el reinicio de TP-Link desempaqueta (ssh_base, extra_env) sin TypeError."""
+def test_tplink_reboot_uses_http_api_and_fails_without_password(monkeypatch):
+    """FSU-AUD-05 (2026-12): TP-Link EAP110 reinicia vía HTTP Web UI (SSH es solo guest) y falla sin clave."""
     import modules.restart_workspace_engine as rwe
 
-    captured = {}
-
-    class FakePopen:
-        def __init__(self, cmd, **kwargs):
-            captured["cmd"] = cmd
-            captured["env"] = kwargs.get("env")
-            self.returncode = 0
-
-        def communicate(self, timeout=None):
-            return ("", "")
-
-    monkeypatch.setattr(rwe.subprocess, "Popen", FakePopen)
-    monkeypatch.setattr(rwe, "_build_ssh_base", lambda user, ip, pwd, timeout_sec=4: (["ssh", "-o", "BatchMode=yes"], {"SSHPASS": "x"}))
-
-    ok, _msg = rwe.execute_reboot_node(
-        {"id": "tplink_ap", "name": "TP-Link", "type": "tplink", "default_ip": "192.168.1.254", "default_user": "admin", "default_pass": "x"},
+    # Sin credencial no debe emitir falso positivo
+    ok_no_pw, msg_no_pw = rwe.execute_reboot_node(
+        {"id": "tplink_ap", "name": "TP-Link", "type": "tplink", "default_ip": "192.0.2.210", "default_user": "admin"},
         env_map={},
         log_cb=lambda m, lvl: None,
     )
+    assert ok_no_pw is False
+    assert "PASS" in msg_no_pw
+
+    captured_urls = []
+
+    class _FakeResp:
+        def __init__(self, body="", status=200):
+            self._body = body.encode("utf-8")
+            self.status = status
+        def read(self):
+            return self._body
+        def getcode(self):
+            return self.status
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    class _FakeOpener:
+        def open(self, req, timeout=None):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            captured_urls.append(url)
+            if url.endswith("/data/login.json"):
+                return _FakeResp('{"error":0}')
+            return _FakeResp("{}")
+
+    monkeypatch.setattr(rwe.urllib.request, "build_opener", lambda *a, **k: _FakeOpener())
+    ok, _msg = rwe.execute_reboot_node(
+        {"id": "tplink_ap", "name": "TP-Link", "type": "tplink", "default_ip": "192.0.2.210", "default_user": "admin", "pass_env_key": "TP_PW"},
+        env_map={"TP_PW": "dummy"},
+        log_cb=lambda m, lvl: None,
+    )
     assert ok is True
-    assert captured["cmd"][-1] == "reboot || /sbin/reboot"
-    assert captured["env"]["SSHPASS"] == "x"
+    assert any("/data/configReboot.json" in u for u in captured_urls)
 
 
 def test_action_delete_permission_error_before_size_init_safe(monkeypatch, tmp_path):

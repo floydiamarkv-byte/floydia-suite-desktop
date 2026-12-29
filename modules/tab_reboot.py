@@ -139,7 +139,7 @@ DEFAULT_NODES: List[Dict[str, Any]] = [
     {
         "id": "tplink_ap",
         "name": "TP-Link AP",
-        "subtitle": "Punto de Acceso WiFi TP-Link",
+        "subtitle": "Punto de Acceso WiFi TP-Link (HTTP :80)",
         "icon": "📶",
         "enabled": False,
         "order": 4,
@@ -149,8 +149,8 @@ DEFAULT_NODES: List[Dict[str, Any]] = [
         "user_env_key": "S20_TPLINK_AP_USER",
         "default_user": "admin",
         "pass_env_key": "S20_TPLINK_AP_PASS",
-        "check_port": 22,
-        "timeout": 8,
+        "check_port": 80,
+        "timeout": 10,
         "warning": None
     },
     {
@@ -179,8 +179,8 @@ DEFAULT_NODES: List[Dict[str, Any]] = [
         "order": 6,
         "type": "adb_android",
         "ip_env_key": "S30_TABLET_SMT550_IP",
-        "default_ip": "192.168.1.75",
-        "fallback_ips": ["192.168.100.11"],
+        "default_ip": "192.168.100.20",
+        "fallback_ips": ["192.168.1.75", "192.168.100.11"],
         "user_env_key": None,
         "default_user": None,
         "pass_env_key": None,
@@ -221,6 +221,23 @@ DEFAULT_NODES: List[Dict[str, Any]] = [
         "check_port": None,
         "timeout": 15,
         "warning": "🚨 Se ejecutará de ÚLTIMO con cuenta regresiva cancelable de 10 segundos."
+    },
+    {
+        "id": "ont_huawei",
+        "name": "ONT Huawei CANTV",
+        "subtitle": "Módem Fibra ISP HG8245W5-6T (HTTP :80)",
+        "icon": "🛰️",
+        "enabled": False,
+        "order": 9,
+        "type": "huawei_ont",
+        "ip_env_key": "S19_HUAWEI_CANTV_IP",
+        "default_ip": "192.168.100.1",
+        "user_env_key": "S19_HUAWEI_CANTV_USER",
+        "default_user": "telecomadmin",
+        "pass_env_key": "S19_HUAWEI_CANTV_PASS",
+        "check_port": 80,
+        "timeout": 12,
+        "warning": "⚠️ Cortará el acceso a Internet (fibra CANTV) y la WiFi 192.168.100.0/24 durante 2-3 minutos."
     }
 ]
 
