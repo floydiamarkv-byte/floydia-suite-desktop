@@ -763,7 +763,7 @@ class TabReboot(QWidget):
         self.log_console.setMaximumBlockCount(2000)
         layout.addWidget(self.log_console)
 
-        self.log_message("Pestaña Reboot inicializada. Configuración de 6 nodos cargada desde restart_nodes_config.json.", "SUCCESS")
+        self.log_message(f"Pestaña Reboot inicializada. Configuración de {len(self.nodes)} nodos cargada desde restart_nodes_config.json.", "SUCCESS")
 
     def render_node_cards(self):
         while self.nodes_vbox.count():

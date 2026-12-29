@@ -45,6 +45,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are now bundled in `assets/` (`139` automated tests passing).
 
 ### Fixed
+- `FSU-NEW-01`: Enforced `0o600` permissions on `HERMES_CONFIG` (and `.bak-suite`) in `tab_mcp_skills.py` and switched `tab_radar.py` YAML fragment exports to sanitized `atomic_write_text(..., mode=0o600)`.
+- `FSU-NEW-02`: Fixed `tab_rclone.save_ssot()` returning `False` on success (`bool(None)`), restoring UI confirmation and table refresh on `➕ Registrar en SSOT`.
+- `FSU-NEW-03`: Implemented `_zombie_workers` retention and `wait_for_shutdown(timeout_ms)` across `TabOptimizer`, `TabCleaner`, `TabMcpSkills`, and `TabApiManager` so all 13 tabs comply with `FSU-002` without risking `QThread` destruction crashes.
+- `FSU-NEW-04`: Aligned `TabOptimizer` `action_journal.jsonl` path with `resolve_state_dir()` (outside Dropbox) and added `"module": "tab_optimizer"` for `telemetry.py` ingestion.
+- `FSU-NEW-06` / `FSU-NEW-07`: Removed untracked `modules/tab_reboot.py.bak-uptime`, installed `assets/*.png` in `packaging/PKGBUILD`, wired `nav_cloud.svg` to `Montador rclone`, updated `TabReboot` init node count and CLI `--tab` help, and synced `README.md` test badge.
 - `FSU-AUD-01`: Removed `sandbox-policy` and `approval` directives from
   `sync_mcps_to_dsh` fragment export, added clean-clone fallback via
   `_harness_write_grant`, sanitized MCP export caches and enforced `0o600`.

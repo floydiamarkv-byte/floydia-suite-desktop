@@ -2997,10 +2997,34 @@ class TabCleaner(QWidget):
             self.sync_sudo_status_from_system()
 
     def shutdown(self):
-        """Detiene ordenadamente los workers si están en ejecución."""
-        if is_worker_running(self.worker):
-            stop_worker(self.worker)
-            self.worker = None
-        if is_worker_running(self.script_worker):
-            stop_worker(self.script_worker)
-            self.script_worker = None
+        """Detiene ordenadamente timers y workers; retiene los aún vivos para evitar SIGABRT."""
+        if hasattr(self, "_proc_poll_timer") and self._proc_poll_timer is not None:
+            self._proc_poll_timer.stop()
+        self._zombie_workers = [
+            w for w in getattr(self, "_zombie_workers", []) if is_worker_running(w)
+        ]
+        for attr in ("worker", "script_worker"):
+            w = getattr(self, attr, None)
+            if w is not None:
+                try:
+                    w.disconnect()
+                except (TypeError, RuntimeError, AttributeError):
+                    pass
+                stopped = stop_worker(w, timeout_ms=1800)
+                if not stopped and is_worker_running(w):
+                    self._zombie_workers.append(w)
+                setattr(self, attr, None)
+
+    def wait_for_shutdown(self, timeout_ms: int = 2000) -> bool:
+        """Contrato FSU-002: verifica la terminación efectiva de workers activos y retenidos."""
+        if getattr(self, "worker", None) is not None or getattr(self, "script_worker", None) is not None:
+            self.shutdown()
+        zombies = getattr(self, "_zombie_workers", [])
+        for w in list(zombies):
+            if is_worker_running(w):
+                try:
+                    w.wait(timeout_ms)
+                except RuntimeError:
+                    pass
+        self._zombie_workers = [w for w in zombies if is_worker_running(w)]
+        return not self._zombie_workers

@@ -32,35 +32,41 @@ from theme import (
     COLOR_TEXT_MAIN, COLOR_TEXT_MUTED, CancellableThread, stop_worker, is_worker_running
 )
 
+from modules._paths import find_workspace_root as _portable_ws_root, resolve_state_dir
+from modules.state_store import sanitize_sensitive_text
+
 CURRENT_USER = getpass.getuser()
 
 def find_workspace_root() -> str:
-    curr = os.path.abspath(__file__)
-    while curr and curr != "/":
-        if os.path.exists(os.path.join(curr, ".env")) or os.path.exists(os.path.join(curr, "requirements.txt")):
-            return curr
-        curr = os.path.dirname(curr)
-    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return _portable_ws_root()
 
 WORKSPACE_ROOT = os.environ.get("FLOYDIA_WORKSPACE", find_workspace_root())
-CACHE_DIR = os.path.join(WORKSPACE_ROOT, "cache")
-ACTION_JOURNAL_FILE = os.path.join(CACHE_DIR, "action_journal.jsonl")
+STATE_DIR = resolve_state_dir()
+CACHE_DIR = STATE_DIR
+_DEFAULT_ACTION_JOURNAL_FILE = os.path.join(STATE_DIR, "action_journal.jsonl")
+ACTION_JOURNAL_FILE = _DEFAULT_ACTION_JOURNAL_FILE
 
 
 def log_sre_action(action: str, target: Any, result: str, duration_ms: int = 0, detail: str = "") -> None:
     """Registra una acción SRE estructurada en el Action Journal para auditoría."""
-    os.makedirs(CACHE_DIR, exist_ok=True)
+    journal_path = (
+        os.path.join(resolve_state_dir(), "action_journal.jsonl")
+        if ACTION_JOURNAL_FILE == _DEFAULT_ACTION_JOURNAL_FILE
+        else ACTION_JOURNAL_FILE
+    )
+    os.makedirs(os.path.dirname(journal_path) or ".", exist_ok=True)
     entry = {
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "module": "tab_optimizer",
         "action": action,
         "target": target,
         "requested_by": CURRENT_USER,
         "result": result,
         "duration_ms": duration_ms,
-        "detail": detail
+        "detail": sanitize_sensitive_text(str(detail)) if detail else ""
     }
     try:
-        with open(ACTION_JOURNAL_FILE, "a", encoding="utf-8") as f:
+        with open(journal_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except Exception:
         pass
@@ -955,8 +961,31 @@ class TabOptimizer(QWidget):
             self.proc_timer.stop()
             self.proc_timer = None
 
-        for worker in (self.opt_worker, self.proc_worker, self.action_worker):
-            stop_worker(worker, timeout_ms=1800)
-        self.opt_worker = None
-        self.proc_worker = None
-        self.action_worker = None
+        self._zombie_workers = [
+            w for w in getattr(self, "_zombie_workers", []) if is_worker_running(w)
+        ]
+        for attr in ("opt_worker", "proc_worker", "action_worker"):
+            worker = getattr(self, attr, None)
+            if worker is not None:
+                try:
+                    worker.disconnect()
+                except (TypeError, RuntimeError, AttributeError):
+                    pass
+                stopped = stop_worker(worker, timeout_ms=1800)
+                if not stopped and is_worker_running(worker):
+                    self._zombie_workers.append(worker)
+            setattr(self, attr, None)
+
+    def wait_for_shutdown(self, timeout_ms: int = 2000) -> bool:
+        """Contrato FSU-002: verifica la terminación efectiva de workers activos y retenidos."""
+        if any(getattr(self, a, None) is not None for a in ("opt_worker", "proc_worker", "action_worker")):
+            self.cleanup()
+        zombies = getattr(self, "_zombie_workers", [])
+        for w in list(zombies):
+            if is_worker_running(w):
+                try:
+                    w.wait(timeout_ms)
+                except RuntimeError:
+                    pass
+        self._zombie_workers = [w for w in zombies if is_worker_running(w)]
+        return not self._zombie_workers

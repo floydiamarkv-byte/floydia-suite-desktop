@@ -25,6 +25,7 @@ package() {
     install -Dm644 modules/miniapps/*.py "$pkgdir/usr/share/floydia-suite/modules/miniapps/"
     install -Dm644 assets/icons/*.svg "$pkgdir/usr/share/floydia-suite/assets/icons/"
     install -Dm644 assets/nav/*.svg "$pkgdir/usr/share/floydia-suite/assets/nav/"
+    install -Dm644 assets/*.png "$pkgdir/usr/share/floydia-suite/assets/"
     if [ -f assets/icon.svg ]; then
         install -Dm644 assets/icon.svg "$pkgdir/usr/share/floydia-suite/assets/"
     fi

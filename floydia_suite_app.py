@@ -191,7 +191,7 @@ class FloydIASuiteApp(QMainWindow):
             ("nav_miniapps.svg", "Mini-Apps", "Discos, duplicados y energía"),
             ("nav_skills.svg", "Accesos & Tools", "MCPs, Clientes & Correos"),
             ("nav_radar.svg", "OpenCode Live", "Cuentas, Motor & Enjambre"),
-            ("nav_miniapps.svg", "Montador rclone", "Drive, Gmail & Nubes"),
+            ("nav_cloud.svg", "Montador rclone", "Drive, Gmail & Nubes"),
             ("nav_api.svg", "Propagación", "Brave→Chrome, APIs & HP45"),
         ]
 
@@ -747,7 +747,12 @@ def main():
         pass
 
     parser = argparse.ArgumentParser(description="FloydIA Suite 2.0 — Centro Unificado de Comando")
-    parser.add_argument("--tab", type=str, default=None, help="Pestaña inicial (reboot, optimizer, cleaner, mcp, radar, apis, diag)")
+    parser.add_argument(
+        "--tab",
+        type=str,
+        default=None,
+        help="Pestaña inicial (reboot, optimizer, cleaner, mcp, radar, apis, harness, diag, miniapps, accesos, opencode, rclone, propagacion)",
+    )
     parser.add_argument("--tray", action="store_true", help="Iniciar minimizado en la bandeja del sistema (System Tray)")
     args = parser.parse_args()
 

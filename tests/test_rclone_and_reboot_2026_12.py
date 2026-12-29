@@ -115,8 +115,10 @@ def test_tab_rclone_shows_oauth_ok_and_extra_remotes(monkeypatch, tmp_path: Path
         assert "Registrar en SSOT" in btn.text()
 
         tab._register_in_ssot("gdrive_extra", "drive")
+        assert "✅" in tab.lbl_info.text()
         saved = json.loads(ssot_file.read_text(encoding="utf-8"))
         assert any(m["remote"] == "gdrive_extra" for m in saved["mounts"])
+        assert tab_rclone.save_ssot(saved) is True
     finally:
         tab.close()
         tab.deleteLater()

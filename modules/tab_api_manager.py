@@ -2318,7 +2318,32 @@ class TabApiManager(QWidget):
         worker._generate_dsh_fallback(dsh_user, dsh_ws)
 
     def cleanup(self):
-        for worker in (self.ping_worker, self.propagate_worker):
-            stop_worker(worker, timeout_ms=1800)
-        self.ping_worker = None
-        self.propagate_worker = None
+        """Detiene workers sin terminate() y retiene los aún vivos en _zombie_workers."""
+        self._zombie_workers = [
+            w for w in getattr(self, "_zombie_workers", []) if is_worker_running(w)
+        ]
+        for attr in ("ping_worker", "propagate_worker"):
+            worker = getattr(self, attr, None)
+            if worker is not None:
+                try:
+                    worker.disconnect()
+                except (TypeError, RuntimeError, AttributeError):
+                    pass
+                stopped = stop_worker(worker, timeout_ms=1800)
+                if not stopped and is_worker_running(worker):
+                    self._zombie_workers.append(worker)
+            setattr(self, attr, None)
+
+    def wait_for_shutdown(self, timeout_ms: int = 2000) -> bool:
+        """Contrato FSU-002: verifica la terminación efectiva de workers activos y retenidos."""
+        if getattr(self, "ping_worker", None) is not None or getattr(self, "propagate_worker", None) is not None:
+            self.cleanup()
+        zombies = getattr(self, "_zombie_workers", [])
+        for w in list(zombies):
+            if is_worker_running(w):
+                try:
+                    w.wait(timeout_ms)
+                except RuntimeError:
+                    pass
+        self._zombie_workers = [w for w in zombies if is_worker_running(w)]
+        return not self._zombie_workers

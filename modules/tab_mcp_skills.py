@@ -1560,11 +1560,15 @@ class TabMcpSkills(QWidget):
 
             # Decisión del operador (2026-10-12): propagación automática 1-clic ON.
             shutil.copy2(HERMES_CONFIG, HERMES_CONFIG + ".bak-suite")
+            try:
+                os.chmod(HERMES_CONFIG + ".bak-suite", 0o600)
+            except OSError:
+                pass
             from modules.state_store import _harness_write_grant
             with _harness_write_grant(
                 "MCP Cockpit: escritura automática de mcp_servers en hermes/config.yaml (decisión operador 2026-10-12)"
             ):
-                atomic_write_text(HERMES_CONFIG, new_content)
+                atomic_write_text(HERMES_CONFIG, new_content, mode=0o600)
             save_managed_registry(registry)
 
             if not silent:
@@ -1903,7 +1907,33 @@ class TabMcpSkills(QWidget):
         self.load_skills_catalog()
 
     def cleanup(self):
-        """Hook de shutdown determinista."""
+        """Hook de shutdown determinista: detiene timers y retiene workers aún vivos."""
+        if hasattr(self, "skill_filter_timer") and self.skill_filter_timer is not None:
+            self.skill_filter_timer.stop()
+        self._zombie_workers = [
+            w for w in getattr(self, "_zombie_workers", []) if is_worker_running(w)
+        ]
         if self.sync_worker is not None:
-            stop_worker(self.sync_worker, timeout_ms=1500)
+            worker = self.sync_worker
+            try:
+                worker.disconnect()
+            except (TypeError, RuntimeError, AttributeError):
+                pass
+            stopped = stop_worker(worker, timeout_ms=1500)
+            if not stopped and is_worker_running(worker):
+                self._zombie_workers.append(worker)
             self.sync_worker = None
+
+    def wait_for_shutdown(self, timeout_ms: int = 2000) -> bool:
+        """Contrato FSU-002: verifica la terminación efectiva del worker activo y retenidos."""
+        if self.sync_worker is not None:
+            self.cleanup()
+        zombies = getattr(self, "_zombie_workers", [])
+        for w in list(zombies):
+            if is_worker_running(w):
+                try:
+                    w.wait(timeout_ms)
+                except RuntimeError:
+                    pass
+        self._zombie_workers = [w for w in zombies if is_worker_running(w)]
+        return not self._zombie_workers

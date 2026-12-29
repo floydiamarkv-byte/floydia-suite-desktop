@@ -88,7 +88,11 @@ def load_ssot() -> Dict[str, Any]:
 
 
 def save_ssot(data: Dict[str, Any]) -> bool:
-    return bool(atomic_write_json(str(SSOT_PATH), data))
+    try:
+        atomic_write_json(str(SSOT_PATH), data)
+        return True
+    except Exception:
+        return False
 
 
 def get_base_dir(ssot: Dict[str, Any]) -> Path:

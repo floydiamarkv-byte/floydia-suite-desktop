@@ -80,6 +80,7 @@ def test_mcp_exports_sanitize_secrets_and_enforce_0600(monkeypatch, tmp_path):
     hermes_cfg = fake_home / ".hermes" / "config.yaml"
     opencode_cfg.write_text('{"mcp": {}}\n', encoding="utf-8")
     hermes_cfg.write_text("model: test\n\nmcp_servers:\n  old: {}\n\nruntime:\n  token_secret: keep_private\n", encoding="utf-8")
+    hermes_cfg.chmod(0o644)
 
     fake_suite = tmp_path / "suite"
     (fake_suite / "modules").mkdir(parents=True)
@@ -112,6 +113,7 @@ def test_mcp_exports_sanitize_secrets_and_enforce_0600(monkeypatch, tmp_path):
     assert "keep_private" not in exp_hm.read_text(encoding="utf-8")
     assert (stat.S_IMODE(exp_oc.stat().st_mode) & 0o077) == 0
     assert (stat.S_IMODE(exp_hm.stat().st_mode) & 0o077) == 0
+    assert (stat.S_IMODE(hermes_cfg.stat().st_mode) & 0o077) == 0
 
 
 def test_propagation_has_no_hardcoded_private_clients_or_usernames():
@@ -298,16 +300,6 @@ def test_all_13_tabs_implement_nonblocking_lifecycle_and_wait_for_shutdown(monke
     monkeypatch.setattr(tod, "_probe_proxy_8088", lambda: "OFF")
     monkeypatch.setattr(tod, "_active_agent_processes", lambda: [])
 
-    waiter_tabs = {
-        "TabReboot",
-        "TabRadar",
-        "TabDiagnostics",
-        "TabHarnessLever",
-        "TabClientAccess",
-        "TabOpencodeDashboard",
-        "TabRclone",
-        "TabPropagation",
-    }
     assert len(app_mod.TAB_SPECS) == 13
     win = app_mod.FloydIASuiteApp(initial_tab=0)
     try:
@@ -317,13 +309,10 @@ def test_all_13_tabs_implement_nonblocking_lifecycle_and_wait_for_shutdown(monke
             assert w is not None
             has_hook = callable(getattr(w, "shutdown", None)) or callable(getattr(w, "cleanup", None))
             assert has_hook, f"Falta shutdown/cleanup en tab {idx}: {type(w).__name__}"
-            if type(w).__name__ in waiter_tabs:
-                assert callable(getattr(w, "wait_for_shutdown", None)), f"Falta wait_for_shutdown en {type(w).__name__}"
+            assert callable(getattr(w, "wait_for_shutdown", None)), f"Falta wait_for_shutdown en {type(w).__name__}"
         for idx in range(len(app_mod.TAB_SPECS)):
             w = win.tab_instances[idx]
-            waiter = getattr(w, "wait_for_shutdown", None)
-            if callable(waiter):
-                assert waiter(2000) is True
+            assert w.wait_for_shutdown(2000) is True
     finally:
         win.close()
 
@@ -337,6 +326,7 @@ def test_packaging_manifests_include_run_sh_miniapps_and_assets():
 
     assert "modules/miniapps/*.py" in pkgbuild
     assert "assets/icons/*.svg" in pkgbuild
+    assert "assets/*.png" in pkgbuild
     assert "13 pestanas" in pkgbuild
     assert "run.sh" in flatpak and "modules/miniapps/*.py" in flatpak
     assert "run.sh" in appimage
@@ -375,3 +365,83 @@ def test_env_example_uses_only_placeholders_and_readme_matches_dependencies():
     readme = Path(SUITE_ROOT, "README.md").read_text(encoding="utf-8")
     assert "urllib3" not in readme
     assert "13 Pestañas" in readme
+
+
+def test_optimizer_journal_uses_state_dir_and_ingests_in_telemetry(monkeypatch, tmp_path):
+    """FSU-NEW-04: TabOptimizer escribe action_journal.jsonl en resolve_state_dir() con module='tab_optimizer'."""
+    import modules.tab_optimizer as opt
+    import modules.telemetry as tel
+
+    state_dir = tmp_path / "opt_state"
+    monkeypatch.setenv("FLOYDIA_STATE_DIR", str(state_dir))
+    monkeypatch.setattr(tel, "TELEMETRY_DB", str(tmp_path / "telemetry_opt.db"))
+
+    opt.log_sre_action("drop_caches", "/proc/sys/vm/drop_caches", "success", duration_ms=12)
+
+    journal_file = state_dir / "action_journal.jsonl"
+    assert journal_file.is_file()
+    entry = json.loads(journal_file.read_text(encoding="utf-8").strip().splitlines()[-1])
+    assert entry["module"] == "tab_optimizer"
+    assert entry["action"] == "drop_caches"
+
+    res = tel.ingest_action_journal()
+    assert res["ingested"] == 1
+
+
+def test_cleanup_retains_unstopped_workers_across_all_4_tabs(monkeypatch):
+    """FSU-NEW-03: TabOptimizer, TabCleaner, TabMcpSkills y TabApiManager retienen hilos vivos en _zombie_workers."""
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PyQt6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
+
+    from types import SimpleNamespace
+    import modules.tab_api_manager as tam
+    import modules.tab_cleaner as tc
+    import modules.tab_mcp_skills as tms
+    import modules.tab_optimizer as opt
+
+    class _StuckWorker:
+        def __init__(self):
+            self.running = True
+            self.disconnected = False
+
+        def isRunning(self):
+            return self.running
+
+        def disconnect(self):
+            self.disconnected = True
+
+        def wait(self, _ms=0):
+            return not self.running
+
+    for mod, cls, attr, hook in (
+        (opt, opt.TabOptimizer, "opt_worker", "cleanup"),
+        (tc, tc.TabCleaner, "worker", "shutdown"),
+        (tms, tms.TabMcpSkills, "sync_worker", "cleanup"),
+        (tam, tam.TabApiManager, "ping_worker", "cleanup"),
+    ):
+        monkeypatch.setattr(mod, "stop_worker", lambda w, timeout_ms=1800: False)
+        monkeypatch.setattr(mod, "is_worker_running", lambda w: bool(w and w.isRunning()))
+        if cls is opt.TabOptimizer:
+            inst = SimpleNamespace(mem_timer=None, proc_timer=None, opt_worker=None, proc_worker=None, action_worker=None)
+        elif cls is tc.TabCleaner:
+            inst = SimpleNamespace(_proc_poll_timer=None, worker=None, script_worker=None)
+        elif cls is tms.TabMcpSkills:
+            inst = SimpleNamespace(skill_filter_timer=None, sync_worker=None)
+        else:
+            inst = SimpleNamespace(ping_worker=None, propagate_worker=None)
+        inst.cleanup = lambda _inst=inst, _cls=cls: _cls.cleanup(_inst) if hasattr(_cls, "cleanup") else None
+        inst.shutdown = lambda _inst=inst, _cls=cls: _cls.shutdown(_inst) if hasattr(_cls, "shutdown") else None
+
+        stuck = _StuckWorker()
+        setattr(inst, attr, stuck)
+        getattr(cls, hook)(inst)
+
+        assert getattr(inst, attr) is None
+        assert stuck.disconnected is True
+        assert stuck in inst._zombie_workers
+        assert cls.wait_for_shutdown(inst, 10) is False
+
+        stuck.running = False
+        assert cls.wait_for_shutdown(inst, 10) is True
+        assert inst._zombie_workers == []

@@ -109,6 +109,7 @@ def sanitize_for_persistence(value):
 
 from modules.state_store import (
     atomic_write_json as atomic_json_write,
+    atomic_write_text,
     atomic_read_json,
     load_jsonc,
     sanitize_sensitive_text,
@@ -3736,12 +3737,12 @@ class TabRadar(QWidget):
             existing_data["llm-pi-ai"]["providers"] = final_dsh_providers
 
             # 🛡️ ~/.dsh/settings.yaml es derivada del SSOT (sync_models_all.sh).
-            # La suite no la escribe: exporta el YAML resultante a cache/.
+            # La suite no la escribe: exporta el YAML resultante a cache/ (0600 sanitizado).
             export_path = os.path.join(
                 os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cache", "dsh_radar_fragment.yaml"
             )
-            with open(export_path, "w", encoding="utf-8") as f:
-                yaml.dump(existing_data, f, default_flow_style=False, sort_keys=False, allow_unicode=True)
+            dumped_dsh = yaml.dump(existing_data, default_flow_style=False, sort_keys=False, allow_unicode=True)
+            atomic_write_text(export_path, sanitize_sensitive_text(dumped_dsh), mode=0o600)
 
             model_count = sum(len(p.get("models", [])) for p in final_dsh_providers.values())
             self.log(f"🛡️ DSH no modificado (derivada del SSOT); fragmento exportado a {export_path} ({len(final_dsh_providers)} proveedores).")
@@ -3853,12 +3854,11 @@ fallback_model:
   model: minimax/minimax-m3:free
 """
             # 🛡️ ~/.hermes/config.yaml y provider_models_cache.json son derivadas del
-            # SSOT (sync_models_all.sh). La suite no las escribe: exporta a cache/.
+            # SSOT (sync_models_all.sh). La suite no las escribe: exporta a cache/ (0600 sanitizado).
             export_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             export_yaml_path = os.path.join(export_dir, "cache", "hermes_radar_fragment.yaml")
             export_cache_path = os.path.join(export_dir, "cache", "hermes_radar_fragment_cache.json")
-            with open(export_yaml_path, "w", encoding="utf-8") as f:
-                f.write(hermes_yaml)
+            atomic_write_text(export_yaml_path, sanitize_sensitive_text(hermes_yaml), mode=0o600)
             atomic_json_write(export_cache_path, hermes_cache)
 
             model_count = sum(len(c.get("models", [])) for c in hermes_cache.values())
