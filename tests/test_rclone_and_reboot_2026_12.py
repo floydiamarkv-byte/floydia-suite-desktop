@@ -260,3 +260,34 @@ def test_huawei_ont_reboot_flow_and_missing_token():
     reb_req = [r for r in opener.requests if "ResetBoard" in r[1]]
     assert len(reb_req) == 1
     assert b"x.X_HW_Token=csrf999" in reb_req[0][2]
+
+
+def test_huawei_ont_get_node_uptime_and_logout():
+    node = {
+        "id": "ont_huawei",
+        "name": "ONT Huawei CANTV",
+        "type": "huawei_ont",
+        "ip_env_key": "TEST_ONT_IP",
+        "default_ip": "192.0.2.1",
+        "user_env_key": "TEST_ONT_USER",
+        "default_user": "telecomadmin",
+        "pass_env_key": "TEST_ONT_PASS",
+    }
+
+    def handler(method, url, data):
+        if url.endswith("/asp/GetRandCount.asp"):
+            return _FakeResp("\ufefftok123")
+        if url.endswith("/login.cgi"):
+            return _FakeResp("<html></html>")
+        if url.endswith("/html/ssmp/deviceinfo/deviceinfo.asp"):
+            return _FakeResp("var dev_uptime = '694769';")
+        if "logout.cgi" in url:
+            return _FakeResp("ok")
+        return _FakeResp("")
+
+    opener = _FakeOpener(handler)
+    with patch.object(rwe.urllib.request, "build_opener", return_value=opener):
+        secs, txt = rwe.get_node_uptime(node, {"TEST_ONT_PASS": "pw_ont"}, "192.0.2.1")
+    assert secs == 694769.0
+    assert txt == "8d 00h"
+    assert any("logout.cgi" in u for _, u, _, _ in opener.requests)

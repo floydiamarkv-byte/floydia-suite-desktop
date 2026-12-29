@@ -198,8 +198,50 @@ def get_node_uptime(node: Dict[str, Any], env_map: Dict[str, str], ip: Optional[
                 return secs, _format_uptime(secs)
             return None, "\u2014"
 
-        if n_type in ("tplink", "huawei_ont"):
-            return None, "\u2014"
+        if n_type == "huawei_ont":
+            if not pwd:
+                return None, "\u2014"
+            base_url = f"http://{target_ip}"
+            cj = http.cookiejar.CookieJar()
+            opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+            try:
+                req_tok = urllib.request.Request(f"{base_url}/asp/GetRandCount.asp", method="POST", data=b"")
+                with opener.open(req_tok, timeout=5) as r_tok:
+                    tok = r_tok.read().decode("utf-8", "ignore").lstrip("\ufeff").strip()
+                if not tok:
+                    return None, "\u2014"
+                pw_b64 = base64.b64encode(pwd.encode("utf-8")).decode("ascii")
+                form = urllib.parse.urlencode({
+                    "UserName": user,
+                    "PassWord": pw_b64,
+                    "Language": "english",
+                    "x.X_HW_Token": tok,
+                }).encode("utf-8")
+                req_login = urllib.request.Request(
+                    f"{base_url}/login.cgi",
+                    data=form,
+                    method="POST",
+                    headers={
+                        "Cookie": "body:Language:english:id=-1",
+                        "Referer": f"{base_url}/",
+                        "Content-Type": "application/x-www-form-urlencoded",
+                    },
+                )
+                with opener.open(req_login, timeout=5) as r_login:
+                    r_login.read()
+                with opener.open(f"{base_url}/html/ssmp/deviceinfo/deviceinfo.asp", timeout=5) as r_info:
+                    html = r_info.read().decode("utf-8", "ignore")
+                m = re.search(r"var\s+dev_uptime\s*=\s*['\"](\d+)['\"]", html)
+                if m:
+                    secs = float(m.group(1))
+                    return secs, _format_uptime(secs)
+                return None, "\u2014"
+            finally:
+                try:
+                    with opener.open(f"{base_url}/logout.cgi?RequestFile=html/logout.html", timeout=3) as r_out:
+                        r_out.read()
+                except Exception:
+                    pass
 
         ssh_base, extra_env = _build_ssh_base(user, target_ip, pwd, timeout_sec=4)
         if n_type == "tplink":
