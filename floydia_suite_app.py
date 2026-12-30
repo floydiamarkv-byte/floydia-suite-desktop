@@ -62,6 +62,7 @@ TAB_SPECS = [
     ("modules.tab_propagation", "TabPropagation"),
     ("modules.tab_nvidia_usage", "TabNvidiaUsage"),
     ("modules.tab_opencode_usage", "TabOpencodeUsage"),
+    ("modules.tab_cloud_upload", "TabCloudUpload"),
 ]
 
 TAB_MODULE_KEYS = [
@@ -80,6 +81,7 @@ TAB_MODULE_KEYS = [
     "tab_propagation",
     "tab_nvidia_usage",
     "tab_opencode_usage",
+    "tab_cloud_upload",
 ]
 
 
@@ -103,8 +105,12 @@ class FloydIASuiteApp(QMainWindow):
         _host_tag = "HP45" if _host_raw.lower() in ("mx", "hp45") else _host_raw.upper()
         self._host_tag = _host_tag
         self.setWindowTitle(f"FloydIA Suite 2.0 [{_host_tag}] — Centro Unificado de Comando y SRE")
-        self.resize(1180, 800)
-        self.setMinimumSize(1000, 660)
+        _primary = QGuiApplication.primaryScreen()
+        _avail = _primary.availableGeometry() if _primary else QRect(0, 0, 1280, 720)
+        _init_w = min(1180, max(820, int(_avail.width() * 0.94)))
+        _init_h = min(780, max(540, int(_avail.height() * 0.92)))
+        self.resize(_init_w, _init_h)
+        self.setMinimumSize(820, 540)
         
         if ICON_APP and os.path.exists(ICON_APP):
             self.setWindowIcon(QIcon(ICON_APP))
@@ -133,11 +139,12 @@ class FloydIASuiteApp(QMainWindow):
         main_layout.setSpacing(0)
 
         # ── 1. SIDEBAR DE NAVEGACIÓN ──────────────────────────────────────────
-        sidebar = QFrame()
-        sidebar.setObjectName("Sidebar")
+        self.sidebar = QFrame()
+        self.sidebar.setObjectName("Sidebar")
+        sidebar = self.sidebar
         sidebar_lay = QVBoxLayout(sidebar)
-        sidebar_lay.setContentsMargins(14, 16, 14, 16)
-        sidebar_lay.setSpacing(8)
+        sidebar_lay.setContentsMargins(10, 12, 10, 12)
+        sidebar_lay.setSpacing(6)
 
         # Brand / Logo Header — Isotipo grande, nítido y legible (FLOYDIA V6)
         brand_container = QFrame()
@@ -199,7 +206,23 @@ class FloydIASuiteApp(QMainWindow):
             ("nav_api.svg", "Propagación", "Brave→Chrome, APIs & HP45"),
             ("nav_radar.svg", "Consumo NVIDIA", "NIM Tokens, Cuentas & Gráficos"),
             ("nav_radar.svg", "Consumo OpenCode", "Go 3 Cuentas, Cuotas & Gráficos"),
+            ("nav_cloud.svg", "Cloud Upload", "Subida Drive & Ventana"),
         ]
+
+        # Contenedor desplazable para el menú lateral (evita overflow en 1366x768)
+        self.sidebar_scroll = QScrollArea()
+        self.sidebar_scroll.setObjectName("SidebarScroll")
+        self.sidebar_scroll.setWidgetResizable(True)
+        self.sidebar_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.sidebar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.sidebar_scroll.setStyleSheet(
+            f"QScrollArea#SidebarScroll {{ background-color: {COLOR_BG_DARK}; border: none; }}"
+        )
+        nav_container = QWidget()
+        nav_container.setStyleSheet(f"background-color: {COLOR_BG_DARK};")
+        nav_lay = QVBoxLayout(nav_container)
+        nav_lay.setContentsMargins(0, 0, 2, 0)
+        nav_lay.setSpacing(3)
 
         nav_dir = os.path.join(SUITE_DIR, "assets", "nav")
         for i, (icon_file, title, desc) in enumerate(nav_items):
@@ -208,29 +231,29 @@ class FloydIASuiteApp(QMainWindow):
             btn.setProperty("class", "NavBtn")
             btn.setCheckable(False)
             btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            btn.setFixedHeight(44)
+            btn.setFixedHeight(38)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
             btn_lay = QHBoxLayout(btn)
-            btn_lay.setContentsMargins(12, 6, 12, 6)
-            btn_lay.setSpacing(12)
+            btn_lay.setContentsMargins(8, 4, 8, 4)
+            btn_lay.setSpacing(8)
 
             icon_full_path = os.path.join(nav_dir, icon_file)
             lbl_icon = QLabel()
             if os.path.exists(icon_full_path):
                 pix = QPixmap(icon_full_path)
                 if not pix.isNull():
-                    lbl_icon.setPixmap(pix.scaled(28, 28, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
-            lbl_icon.setFixedSize(30, 30)
+                    lbl_icon.setPixmap(pix.scaled(22, 22, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            lbl_icon.setFixedSize(24, 24)
             lbl_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
             lbl_icon.setStyleSheet("background: transparent; border: none;")
             btn_lay.addWidget(lbl_icon)
 
             text_box = QVBoxLayout()
-            text_box.setSpacing(2)
+            text_box.setSpacing(1)
             lbl_title = QLabel(title)
             lbl_title.setObjectName(f"NavTitle_{i}")
-            lbl_title.setFont(QFont("Inter", 10, QFont.Weight.Bold))
+            lbl_title.setFont(QFont("Inter", 9, QFont.Weight.Bold))
             lbl_title.setStyleSheet("background: transparent; border: none; color: #F5F8F7;")
 
             lbl_desc = QLabel(desc)
@@ -245,9 +268,11 @@ class FloydIASuiteApp(QMainWindow):
 
             btn.clicked.connect(lambda checked, idx=i: self.switch_tab(idx))
             self.nav_buttons.append(btn)
-            sidebar_lay.addWidget(btn)
+            nav_lay.addWidget(btn)
 
-        sidebar_lay.addStretch()
+        nav_lay.addStretch()
+        self.sidebar_scroll.setWidget(nav_container)
+        sidebar_lay.addWidget(self.sidebar_scroll, 1)
 
         # Footer Sidebar con Status Rápido
         footer_frame = QFrame()
@@ -257,13 +282,15 @@ class FloydIASuiteApp(QMainWindow):
         footer_lay.setSpacing(4)
 
         _is_hp45 = getattr(self, "_host_tag", "") == "HP45"
-        _env_text = "🔵 HP45 Nodo Auxiliar (Aislado)" if _is_hp45 else f"🟢 {getattr(self, '_host_tag', 'HP15')} Debian SSOT (Host)"
+        _env_text = "🔵 HP45 Auxiliar (Aislado)" if _is_hp45 else f"🟢 {getattr(self, '_host_tag', 'HP15')} SSOT (Host)"
         lbl_env = QLabel(_env_text)
+        lbl_env.setWordWrap(True)
         lbl_env.setFont(QFont("Inter", 8, QFont.Weight.Bold))
         lbl_env.setStyleSheet(f"color: {'#38BDF8' if _is_hp45 else '#10B981'}; background: transparent; border: none;")
         footer_lay.addWidget(lbl_env)
 
-        lbl_sync = QLabel("CT106 Obsidian ↔ CT114 Hybrid")
+        lbl_sync = QLabel("CT106 ↔ CT114")
+        lbl_sync.setWordWrap(True)
         lbl_sync.setFont(QFont("Inter", 7))
         lbl_sync.setStyleSheet(f"color: {COLOR_TEXT_MUTED}; background: transparent; border: none;")
         footer_lay.addWidget(lbl_sync)
@@ -282,10 +309,21 @@ class FloydIASuiteApp(QMainWindow):
         header_frame.setObjectName("HeaderFrame")
         header_frame.setStyleSheet(f"background-color: {COLOR_BG_DARK}; border-bottom: 1px solid {COLOR_BORDER};")
         header_lay = QHBoxLayout(header_frame)
-        header_lay.setContentsMargins(20, 12, 20, 12)
+        header_lay.setContentsMargins(14, 10, 14, 10)
+        header_lay.setSpacing(8)
+
+        self.btn_toggle_sidebar = QPushButton("☰")
+        self.btn_toggle_sidebar.setObjectName("BtnToggleSidebar")
+        self.btn_toggle_sidebar.setFixedSize(32, 32)
+        self.btn_toggle_sidebar.setToolTip("Mostrar / ocultar menú lateral")
+        self.btn_toggle_sidebar.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_toggle_sidebar.clicked.connect(
+            lambda: self.sidebar.setVisible(self.sidebar.isHidden())
+        )
+        header_lay.addWidget(self.btn_toggle_sidebar)
 
         self.lbl_current_title = QLabel("Dashboard")
-        self.lbl_current_title.setFont(QFont("Inter", 13, QFont.Weight.Bold))
+        self.lbl_current_title.setFont(QFont("Inter", 12, QFont.Weight.Bold))
         self.lbl_current_title.setStyleSheet(f"color: {COLOR_TEXT_MAIN};")
         header_lay.addWidget(self.lbl_current_title)
         header_lay.addStretch()
@@ -372,7 +410,10 @@ class FloydIASuiteApp(QMainWindow):
             "Auditoría de Tools (MCPs), Accesos Clientes & Correos/Dominios",
             "OpenCode Multi-Cuenta & Monitor de Motor / Enjambre en Tiempo Real",
             "Montador rclone Integrado (Google Drive / Gmail / OneDrive)",
-            "Centro de Propagación (Brave → Chrome, APIs/Harness & HP45 Manual)"
+            "Centro de Propagación (Brave → Chrome, APIs/Harness & HP45 Manual)",
+            "Consumo NVIDIA NIM — Tokens, Cuentas & Gráficos",
+            "Consumo OpenCode Go — 3 Cuentas, Cuotas & Gráficos",
+            "FloydIA Cloud Upload — Subida Automática Google Drive",
         ]
         if index < len(titles):
             self.lbl_current_title.setText(titles[index])
@@ -466,6 +507,17 @@ class FloydIASuiteApp(QMainWindow):
 
         if not restored_geom:
             self._restore_geometry_from_coords(win)
+        else:
+            # Acotar geometría restaurada al área visible de la pantalla actual (HP45 1366x768)
+            primary = QGuiApplication.primaryScreen()
+            if primary:
+                avail = primary.availableGeometry()
+                g = self.geometry()
+                w = min(g.width(), max(self.minimumWidth(), avail.width()))
+                h = min(g.height(), max(self.minimumHeight(), avail.height()))
+                cx = max(avail.left(), min(g.x(), avail.right() - w + 1))
+                cy = max(avail.top(), min(g.y(), avail.bottom() - h + 1))
+                self.setGeometry(QRect(cx, cy, w, h))
 
         if win.get("maximized"):
             self.setWindowState(Qt.WindowState.WindowMaximized)
@@ -757,7 +809,7 @@ def main():
         "--tab",
         type=str,
         default=None,
-        help="Pestaña inicial (reboot, optimizer, cleaner, mcp, radar, apis, harness, diag, miniapps, accesos, opencode, rclone, propagacion, nvidia, opencode-usage)",
+        help="Pestaña inicial (reboot, optimizer, cleaner, mcp, radar, apis, harness, diag, miniapps, accesos, opencode, rclone, propagacion, nvidia, opencode-usage, cloud-upload)",
     )
     parser.add_argument("--tray", action="store_true", help="Iniciar minimizado en la bandeja del sistema (System Tray)")
     args = parser.parse_args()
@@ -778,6 +830,7 @@ def main():
         "12": 12, "propagacion": 12, "propagation": 12, "browsers": 12,
         "13": 13, "nvidia": 13, "nim": 13, "usage": 13,
         "14": 14, "opencode-usage": 14, "opencode_usage": 14, "go-usage": 14, "cuotas": 14,
+        "15": 15, "cloud-upload": 15, "cloud_upload": 15, "upload": 15, "cloud": 15,
     }
     # None = no se especificó --tab: se respeta la pestaña activa de la sesión guardada.
     init_tab = tab_map.get(args.tab.lower()) if args.tab else None

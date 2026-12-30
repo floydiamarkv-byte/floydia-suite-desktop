@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Native **`TabCloudUpload`** tab (`modules/tab_cloud_upload.py`, lazy-loaded)
+  acting as a non-blocking Unix socket client for the local headless cloud
+  upload engine (no personal paths, emails, or secrets hardcoded in the repo).
+- Collapsible sidebar toggle (`☰`) and scrollable sidebar navigation
+  (`QScrollArea`) in `floydia_suite_app.py`.
+- Regression tests in `tests/test_cloud_upload_and_responsive.py` covering
+  `TabCloudUpload` contracts and the HP45 `1366×768` responsive window bounds.
 - Four new operational tabs (13 tabs total): `TabClientAccess` (tools, clients
   & MX/mail R0 audit), `TabOpencodeDashboard` (live OpenCode multi-account &
   swarm monitor), `TabRclone` (rclone mount manager), and `TabPropagation`

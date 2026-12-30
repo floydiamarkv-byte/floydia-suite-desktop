@@ -996,7 +996,7 @@ class TabRclone(QWidget):
         self.tbl.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.tbl.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.tbl.setMinimumHeight(340)
+        self.tbl.setMinimumHeight(220)
         lay.addWidget(self.tbl)
 
         ops_bar = QHBoxLayout()

@@ -1832,7 +1832,9 @@ class TabRadar(QWidget):
 
         self.combo_probe_presets = QComboBox()
         self.combo_probe_presets.addItems(list(PROBE_PRESETS.keys()))
-        self.combo_probe_presets.setFixedWidth(280)
+        self.combo_probe_presets.setMinimumWidth(140)
+        self.combo_probe_presets.setMaximumWidth(280)
+        self.combo_probe_presets.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.combo_probe_presets.currentIndexChanged.connect(self.handle_probe_preset_changed)
         p_row1.addWidget(self.combo_probe_presets)
 

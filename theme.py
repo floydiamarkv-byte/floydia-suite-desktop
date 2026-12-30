@@ -219,8 +219,8 @@ QWidget {{
 QFrame#Sidebar {{
     background-color: {COLOR_BG_DARK};
     border-right: 1px solid {COLOR_BORDER};
-    min-width: 230px;
-    max-width: 250px;
+    min-width: 212px;
+    max-width: 232px;
 }}
 
 QFrame#HeaderFrame {{
