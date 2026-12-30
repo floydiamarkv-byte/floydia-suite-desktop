@@ -238,6 +238,49 @@ DEFAULT_NODES: List[Dict[str, Any]] = [
         "check_port": 80,
         "timeout": 12,
         "warning": "⚠️ Cortará el acceso a Internet (fibra CANTV) y la WiFi 192.168.100.0/24 durante 2-3 minutos."
+    },
+    {
+        "id": "redmi_14c",
+        "name": "REDMI-14C FLOYDIA",
+        "subtitle": "Android 16 (ADB over Wi-Fi :5555)",
+        "icon": "📱",
+        "enabled": False,
+        "order": 10,
+        "default_order": 10,
+        "type": "adb_android",
+        "ip_env_key": "S31_REDMI_14C_IP",
+        "default_ip": "192.168.1.50",
+        "fallback_ips": [],
+        "mac": "fc:43:45:22:10:7e",
+        "wifi_ssid": "MuadDib",
+        "user_env_key": None,
+        "default_user": None,
+        "pass_env_key": None,
+        "check_port": 5555,
+        "timeout": 10,
+        "warning": "⚠️ Teléfono de uso diario. Mantener desactivado en reinicio masivo."
+    },
+    {
+        "id": "phone_coquita_crochet",
+        "name": "REDMI-A5 C.CROCHET",
+        "subtitle": "Android 17 Go (ADB over Wi-Fi :5555)",
+        "icon": "📱",
+        "enabled": False,
+        "order": 11,
+        "default_order": 11,
+        "type": "adb_android",
+        "ip_env_key": "S32_PHONE_COQUITA_IP",
+        "default_ip": "192.168.1.171",
+        "fallback_ips": [],
+        "usb_serial": "9b01005930533036340031e14a134c",
+        "mac": "2a:d2:97:e2:66:69",
+        "wifi_ssid": "MuadDib",
+        "user_env_key": None,
+        "default_user": None,
+        "pass_env_key": None,
+        "check_port": 5555,
+        "timeout": 10,
+        "warning": "⚠️ Teléfono de Coquita Crochet. Mantener desactivado en reinicio masivo."
     }
 ]
 
@@ -564,7 +607,15 @@ class NodeCardWidget(QFrame):
                 self.lbl_uptime.setStyleSheet("background-color: #0F2B45; color: #7DD3FC; font-size: 10px; font-weight: 700; border-radius: 4px; padding: 3px 6px;")
             else:
                 self.lbl_uptime.setStyleSheet("background-color: #1F364D; color: #64748B; font-size: 10px; font-weight: 700; border-radius: 4px; padding: 3px 6px;")
-        if res.get("ping_ok"):
+        status = str(res.get("status", "")).upper()
+        if status == "UNAUTHORIZED":
+            self.lbl_ping.setText("🟡 ADB RSA")
+            self.lbl_ping.setStyleSheet("background-color: #78350F; color: #FBBF24; font-size: 10px; font-weight: 700; border-radius: 4px; padding: 3px 6px;")
+        elif status == "PUERTO CERRADO":
+            lat = res.get("latency_ms", 0)
+            self.lbl_ping.setText(f"🟡 {lat}ms · SIN ADB")
+            self.lbl_ping.setStyleSheet("background-color: #78350F; color: #FBBF24; font-size: 10px; font-weight: 700; border-radius: 4px; padding: 3px 6px;")
+        elif res.get("ping_ok") and res.get("port_ok", True):
             lat = res.get("latency_ms", 0)
             self.lbl_ping.setText(f"🟢 {lat}ms")
             self.lbl_ping.setStyleSheet("background-color: #064E3B; color: #10D2AD; font-size: 10px; font-weight: 700; border-radius: 4px; padding: 3px 6px;")
@@ -613,19 +664,81 @@ class TabReboot(QWidget):
                 try:
                     with open(cfg_path, "r", encoding="utf-8") as f:
                         data = json.load(f)
+                        nodes_list: List[Dict[str, Any]] = []
+                        default_order_map: Dict[str, int] = {}
                         if isinstance(data, list) and len(data) > 0:
-                            return sorted(data, key=lambda x: x.get("order", 99))
+                            nodes_list = [dict(n) for n in data if isinstance(n, dict)]
+                        elif isinstance(data, dict) and isinstance(data.get("nodes"), list) and len(data["nodes"]) > 0:
+                            nodes_list = [dict(n) for n in data["nodes"] if isinstance(n, dict)]
+                            raw_def = data.get("default_node_order") or data.get("default_order") or []
+                            if isinstance(raw_def, list):
+                                default_order_map = {str(nid): i for i, nid in enumerate(raw_def, 1)}
+                        if nodes_list:
+                            sorted_nodes = sorted(nodes_list, key=lambda x: x.get("order", 99))
+                            for idx, n in enumerate(sorted_nodes, 1):
+                                if "default_order" not in n or not isinstance(n.get("default_order"), int):
+                                    n["default_order"] = default_order_map.get(str(n.get("id", "")), idx)
+                            return sorted_nodes
                 except Exception as e:
                     print(f"[ERROR] No se pudo leer {cfg_path}: {e}")
-        return [dict(n) for n in DEFAULT_NODES]
+        defaults = [dict(n) for n in DEFAULT_NODES]
+        for idx, n in enumerate(defaults, 1):
+            n.setdefault("default_order", idx)
+        return defaults
 
     def save_nodes_config(self):
         for idx, n in enumerate(self.nodes, 1):
             n["order"] = idx
+            if "default_order" not in n or not isinstance(n.get("default_order"), int):
+                n["default_order"] = idx
         try:
             atomic_json_write(CONFIG_FILE, self.nodes)
         except Exception as e:
             self.log_message(f"Error al guardar configuración: {e}", "ERROR")
+            return
+        repo_cache = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "cache",
+            "restart_nodes_config.json",
+        )
+        cfg_real = os.path.realpath(CONFIG_FILE)
+        is_ssot_path = cfg_real.endswith(os.path.join("SCRIPTS", "restart_nodes_config.json"))
+        try:
+            if (
+                is_ssot_path
+                and os.path.exists(repo_cache)
+                and os.path.realpath(repo_cache) != cfg_real
+            ):
+                atomic_json_write(repo_cache, self.nodes)
+        except Exception as e:
+            self.log_message(f"Aviso: no se pudo sincronizar caché espejo: {e}", "WARN")
+
+    def restore_default_order(self):
+        """Restaura la secuencia de nodos según default_order y persiste el cambio."""
+        if not self.nodes:
+            return
+        self.nodes = sorted(
+            self.nodes,
+            key=lambda n: (int(n.get("default_order", 999)), int(n.get("order", 999))),
+        )
+        for idx, n in enumerate(self.nodes, 1):
+            n["order"] = idx
+        self.save_nodes_config()
+        if hasattr(self, "nodes_vbox"):
+            self.render_node_cards()
+        if hasattr(self, "log_console"):
+            self.log_message("Orden predeterminado restaurado y guardado.", "SUCCESS")
+
+    def save_current_as_default_order(self):
+        """Guarda el orden actual como el nuevo orden predeterminado."""
+        if not self.nodes:
+            return
+        for idx, n in enumerate(self.nodes, 1):
+            n["order"] = idx
+            n["default_order"] = idx
+        self.save_nodes_config()
+        if hasattr(self, "log_console"):
+            self.log_message("Orden actual guardado como nuevo orden predeterminado.", "SUCCESS")
 
     def init_ui(self):
         layout = QVBoxLayout(self)
@@ -679,6 +792,20 @@ class TabReboot(QWidget):
         btn_desel_all.setObjectName("SecondaryBtn")
         btn_desel_all.clicked.connect(self.deselect_all_nodes)
         sel_bar.addWidget(btn_desel_all)
+
+        self.btn_restore_default_order = QPushButton("Orden predeterminado")
+        self.btn_restore_default_order.setObjectName("SecondaryBtn")
+        self.btn_restore_default_order.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_restore_default_order.setToolTip("Restaurar la secuencia predeterminada guardada de nodos")
+        self.btn_restore_default_order.clicked.connect(self.restore_default_order)
+        sel_bar.addWidget(self.btn_restore_default_order)
+
+        self.btn_save_default_order = QPushButton("Guardar orden predeterminado")
+        self.btn_save_default_order.setObjectName("SecondaryBtn")
+        self.btn_save_default_order.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_save_default_order.setToolTip("Fijar el orden vigente como el nuevo orden predeterminado")
+        self.btn_save_default_order.clicked.connect(self.save_current_as_default_order)
+        sel_bar.addWidget(self.btn_save_default_order)
 
         sel_bar.addStretch()
         layout.addLayout(sel_bar)

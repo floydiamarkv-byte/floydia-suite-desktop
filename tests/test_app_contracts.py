@@ -76,12 +76,14 @@ def test_hidpi_policy_before_qapplication():
     assert pos_policy < pos_qapp, "setHighDpiScaleFactorRoundingPolicy debe ejecutarse estrictamente ANTES de instanciar QApplication"
 
 
-def test_switch_tab_stores_widget_instances():
+def test_switch_tab_stores_widget_instances(monkeypatch):
     import os
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     from PyQt6.QtWidgets import QApplication, QWidget
     _qapp = QApplication.instance() or QApplication([])
     import floydia_suite_app as app
+    import modules.tab_rclone as trc
+    monkeypatch.setattr(trc, "list_rclone_remotes", lambda: [])
     win = app.FloydIASuiteApp(initial_tab=0)
     try:
         for idx in range(len(app.TAB_MODULE_KEYS)):
@@ -91,6 +93,12 @@ def test_switch_tab_stores_widget_instances():
             assert not isinstance(tab_obj, type), f"Pestaña {idx} guardó una clase, no una instancia"
             assert isinstance(tab_obj, QWidget), f"Pestaña {idx} debe ser un QWidget"
     finally:
+        for tab_obj in win.tab_instances:
+            if tab_obj is not None and callable(getattr(tab_obj, "wait_for_shutdown", None)):
+                try:
+                    tab_obj.wait_for_shutdown(1500)
+                except Exception:
+                    pass
         win.close()
 
 

@@ -194,7 +194,7 @@ DEFAULT_APIS: List[Dict[str, Any]] = [
         "notes": "RETIRADO del SSOT (harness_mode: 5/6 claves 403). El uso de Gemini es vía Antigravity CLI (agy), no por API directa."
     },
 
-    # ── NVIDIA NIM Multi-Cuenta (C1, C2, C7) ──
+    # ── NVIDIA NIM Multi-Cuenta (C1, C2, C7, C9) ──
     {
         "id": "nvidia_c7",
         "name": "NVIDIA NIM Dedicated [C7]",
@@ -203,10 +203,10 @@ DEFAULT_APIS: List[Dict[str, Any]] = [
         "env_key": "C7_NVIDIA",
         "base_url": "https://integrate.api.nvidia.com/v1",
         "api_key": "",
-        "test_model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+        "test_model": "poolside/laguna-xs-2.1",
         "auth_type": "Bearer",
         "enabled": True,
-        "notes": "Cuenta Primaria NIM en HP15: Modelos acelerados Hopper/Blackwell."
+        "notes": "Cuenta C7 NVIDIA NIM (via proxy local 127.0.0.1:8088, politica EWMA)."
     },
     {
         "id": "nvidia_c1",
@@ -216,10 +216,10 @@ DEFAULT_APIS: List[Dict[str, Any]] = [
         "env_key": "C1_NVIDIA",
         "base_url": "https://integrate.api.nvidia.com/v1",
         "api_key": "",
-        "test_model": "nvidia/nemotron-3-super-120b-a12b",
+        "test_model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
         "auth_type": "Bearer",
         "enabled": True,
-        "notes": "Cuenta C1 NVIDIA NIM: Nemotron Super y Kimi K3 (V4 Flash/Pro EOL 410 en NIM 2026-09). El harness y DSH consumen NIM vía proxy local 127.0.0.1:8088 (rotación C1→C2→C7→C9); esta prueba valida la clave cruda."
+        "notes": "Cuenta C1 NVIDIA NIM: Nemotron 3.5 Super VL, Qwen 4 35B A3B y Laguna XS 2.1. El harness consume NIM vía proxy local 127.0.0.1:8088 (EWMA); esta prueba valida la clave cruda."
     },
     {
         "id": "nvidia_c2",
@@ -229,10 +229,10 @@ DEFAULT_APIS: List[Dict[str, Any]] = [
         "env_key": "C2_NVIDIA",
         "base_url": "https://integrate.api.nvidia.com/v1",
         "api_key": "",
-        "test_model": "moonshotai/kimi-k3",
+        "test_model": "qwen/qwen4-35b-a3b",
         "auth_type": "Bearer",
         "enabled": False,
-        "notes": "Cuenta C2 NVIDIA NIM: Respaldo y Kimi K3."
+        "notes": "Cuenta C2 NVIDIA NIM: Respaldo para Qwen 4 35B A3B, Laguna XS 2.1 y Nemotron 3.5 Super VL."
     },
     {
         "id": "nvidia_c9",
@@ -242,10 +242,10 @@ DEFAULT_APIS: List[Dict[str, Any]] = [
         "env_key": "C9_NVIDIA_API",
         "base_url": "https://integrate.api.nvidia.com/v1",
         "api_key": "",
-        "test_model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+        "test_model": "poolside/laguna-xs-2.1",
         "auth_type": "Bearer",
         "enabled": True,
-        "notes": "Cuenta C9 NVIDIA NIM: Nemotron 3 Nano Omni/Super y Kimi K3 (DeepSeek V4 EOL 410 en NIM)."
+        "notes": "Cuenta C9 NVIDIA NIM: Nemotron 3.5 Super VL, Qwen 4 35B A3B y Laguna XS 2.1 (Kimi K3 y DeepSeek V4 EOL 410 en NIM)."
     },
 
     # ── EvoLink Gateway DeepSeek [C7] (vía DeepSeek canónica actual) ──

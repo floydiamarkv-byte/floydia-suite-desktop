@@ -300,7 +300,7 @@ def test_all_13_tabs_implement_nonblocking_lifecycle_and_wait_for_shutdown(monke
     monkeypatch.setattr(tod, "_probe_proxy_8088", lambda: "OFF")
     monkeypatch.setattr(tod, "_active_agent_processes", lambda: [])
 
-    assert len(app_mod.TAB_SPECS) == 13
+    assert len(app_mod.TAB_SPECS) == 15
     win = app_mod.FloydIASuiteApp(initial_tab=0)
     try:
         for idx in range(len(app_mod.TAB_SPECS)):

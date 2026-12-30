@@ -90,8 +90,11 @@ def get_resolved_node(node: Dict[str, Any], env_map: Dict[str, str]) -> Dict[str
     resolved["ip"] = resolve_key(node.get("ip_env_key"), node.get("default_ip", "127.0.0.1"))
     raw_fallbacks = node.get("fallback_ips") or []
     candidates: List[str] = [resolved["ip"]]
+    default_ip = node.get("default_ip")
+    if default_ip and str(default_ip) not in candidates:
+        candidates.append(str(default_ip))
     for fb in raw_fallbacks:
-        if fb and fb not in candidates:
+        if fb and str(fb) not in candidates:
             candidates.append(str(fb))
     resolved["candidate_ips"] = candidates
     resolved["user"] = resolve_key(node.get("user_env_key"), node.get("default_user", "root"))
@@ -172,6 +175,311 @@ def _routeros_uptime_seconds(txt: str) -> Optional[float]:
     return float(total)
 
 
+def _is_valid_ipv4(addr: str) -> bool:
+    """Valida que una cadena sea una dirección IPv4 sintácticamente válida."""
+    if not addr:
+        return False
+    try:
+        socket.inet_pton(socket.AF_INET, addr.strip())
+        return True
+    except OSError:
+        return False
+
+
+def _lookup_ip_by_mac(mac: Optional[str]) -> Optional[str]:
+    """Resuelve la IPv4 actual de un dispositivo a partir de su MAC en LAN.
+
+    Consulta `ip neigh` (priorizando REACHABLE/DELAY/PROBE sobre STALE e ignorando
+    FAILED/INCOMPLETE) y usa `/proc/net/arp` como fallback.
+    """
+    if not mac:
+        return None
+    target_mac = str(mac).strip().lower().replace("-", ":")
+    if not re.match(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$", target_mac):
+        return None
+
+    clean_env = _get_clean_env()
+    stale_ip: Optional[str] = None
+    try:
+        res = subprocess.run(
+            ["ip", "neigh"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            env=clean_env,
+        )
+        if res.returncode == 0:
+            for line in (res.stdout or "").splitlines():
+                parts = line.split()
+                if len(parts) < 4:
+                    continue
+                ip_cand = parts[0]
+                if not _is_valid_ipv4(ip_cand):
+                    continue
+                lower_parts = [p.lower() for p in parts]
+                if "lladdr" not in lower_parts:
+                    continue
+                mac_idx = lower_parts.index("lladdr") + 1
+                if mac_idx >= len(parts):
+                    continue
+                if parts[mac_idx].lower() != target_mac:
+                    continue
+                state = parts[-1].upper()
+                if state in ("FAILED", "INCOMPLETE"):
+                    continue
+                if state in ("REACHABLE", "DELAY", "PROBE"):
+                    return ip_cand
+                if stale_ip is None:
+                    stale_ip = ip_cand
+    except Exception:
+        pass
+
+    if stale_ip:
+        return stale_ip
+
+    try:
+        with open("/proc/net/arp", "r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh.read().splitlines()[1:]:
+                parts = line.split()
+                if len(parts) < 4:
+                    continue
+                ip_cand, _hw, flags, hw_addr = parts[0], parts[1], parts[2], parts[3].lower()
+                if hw_addr == target_mac and flags.lower() not in ("0x0", "0x00") and _is_valid_ipv4(ip_cand):
+                    return ip_cand
+    except Exception:
+        pass
+    return None
+
+
+def _list_adb_devices(clean_env: Optional[Dict[str, str]] = None) -> Dict[str, Dict[str, str]]:
+    """Lista sesiones ADB actuales mediante `adb devices -l` (sin efectos secundarios)."""
+    env = clean_env if clean_env is not None else _get_clean_env()
+    devices: Dict[str, Dict[str, str]] = {}
+    try:
+        res = subprocess.run(
+            ["adb", "devices", "-l"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            env=env,
+        )
+        if res.returncode != 0:
+            return devices
+        for line in (res.stdout or "").splitlines()[1:]:
+            line = line.strip()
+            if not line:
+                continue
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            serial, state = parts[0], parts[1]
+            meta = " ".join(parts[2:])
+            model_m = re.search(r"\bmodel:(\S+)", meta)
+            devices[serial] = {
+                "state": state,
+                "model": model_m.group(1) if model_m else "",
+                "meta": meta,
+            }
+    except Exception:
+        pass
+    return devices
+
+
+def _parse_adb_uptime_output(raw: str) -> Optional[float]:
+    """Parsea uptime de Android 10 / 16 / 17 (/proc/uptime, uptime -p, uptime clásico)."""
+    if not raw:
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+
+    # 1. Formato /proc/uptime: "285619.11 491499.00"
+    m_proc = re.match(r"^(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s*$", text)
+    if m_proc:
+        try:
+            return float(m_proc.group(1))
+        except ValueError:
+            pass
+
+    # 2. Formato `uptime -p`: "up 1 week, 2 days, 4 hours, 5 minutes"
+    if text.lower().startswith("up ") and ("hour" in text.lower() or "minute" in text.lower() or "week" in text.lower() or "day" in text.lower()):
+        total = 0.0
+        matched = False
+        for num_s, unit in re.findall(r"(\d+)\s*(week|day|hour|minute)s?", text.lower()):
+            val = int(num_s)
+            matched = True
+            if unit == "week":
+                total += val * 604800
+            elif unit == "day":
+                total += val * 86400
+            elif unit == "hour":
+                total += val * 3600
+            elif unit == "minute":
+                total += val * 60
+        if matched:
+            return total
+
+    # 3. Formato clásico `uptime`: "22:11:38 up 3 days, 7:20, 0 users, load average: ..."
+    m_up = re.search(r"\bup\s+(.+?)(?:,\s*\d+\s+user|,\s*load average|$)", text, re.IGNORECASE)
+    if m_up:
+        seg = m_up.group(1).strip().rstrip(",")
+        total = 0.0
+        matched = False
+        m_w = re.search(r"(\d+)\s*week", seg, re.IGNORECASE)
+        if m_w:
+            total += int(m_w.group(1)) * 604800
+            matched = True
+        m_d = re.search(r"(\d+)\s*day", seg, re.IGNORECASE)
+        if m_d:
+            total += int(m_d.group(1)) * 86400
+            matched = True
+        m_hm = re.search(r"\b(\d+):(\d+)\b", seg)
+        if m_hm:
+            total += int(m_hm.group(1)) * 3600 + int(m_hm.group(2)) * 60
+            matched = True
+        else:
+            m_min = re.search(r"(\d+)\s*min", seg, re.IGNORECASE)
+            if m_min:
+                total += int(m_min.group(1)) * 60
+                matched = True
+            m_hr = re.search(r"(\d+)\s*hr", seg, re.IGNORECASE)
+            if m_hr:
+                total += int(m_hr.group(1)) * 3600
+                matched = True
+        if matched:
+            return total
+
+    return None
+
+
+def _build_adb_candidates(node: Dict[str, Any], env_map: Dict[str, str], preferred_ip: Optional[str] = None) -> List[str]:
+    """Construye la lista ordenada de IPs candidatas incluyendo lookup por MAC."""
+    resolved = get_resolved_node(node, env_map)
+    candidates: List[str] = []
+    mac_ip = _lookup_ip_by_mac(node.get("mac"))
+    if mac_ip and _is_valid_ipv4(mac_ip):
+        candidates.append(mac_ip)
+    if preferred_ip and preferred_ip not in candidates:
+        candidates.append(str(preferred_ip))
+    for ip in resolved.get("candidate_ips") or [resolved["ip"]]:
+        if ip and str(ip) not in candidates:
+            candidates.append(str(ip))
+    if not candidates:
+        candidates.append(str(resolved.get("ip") or "127.0.0.1"))
+    return candidates
+
+
+def _resolve_adb_target(
+    node: Dict[str, Any],
+    env_map: Dict[str, str],
+    clean_env: Optional[Dict[str, str]] = None,
+    preferred_ip: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Resuelve sesión ADB activa o reconexión no destructiva multi-subred."""
+    env = clean_env if clean_env is not None else _get_clean_env()
+    default_port = int(node.get("check_port") or 5555)
+    usb_serial = str(node.get("usb_serial") or "").strip()
+    candidates = _build_adb_candidates(node, env_map, preferred_ip=preferred_ip)
+
+    devices = _list_adb_devices(env)
+
+    # 1. Reutilizar sesión TCP/Wi-Fi activa (incluyendo puerto TLS dinámico) sin adb disconnect
+    for serial, info in devices.items():
+        if ":" not in serial:
+            continue
+        host, port_s = serial.rsplit(":", 1)
+        if host in candidates:
+            try:
+                s_port = int(port_s)
+            except ValueError:
+                s_port = default_port
+            if info.get("state") == "device":
+                return {
+                    "target": serial,
+                    "ip": host,
+                    "port": s_port,
+                    "state": "device",
+                    "candidates": candidates,
+                }
+            if info.get("state") == "unauthorized":
+                return {
+                    "target": serial,
+                    "ip": host,
+                    "port": s_port,
+                    "state": "unauthorized",
+                    "candidates": candidates,
+                }
+
+    # 2. Reutilizar sesión USB si coincide usb_serial
+    if usb_serial and usb_serial in devices:
+        usb_state = devices[usb_serial].get("state", "")
+        if usb_state == "device":
+            return {
+                "target": usb_serial,
+                "ip": candidates[0],
+                "port": default_port,
+                "state": "device",
+                "candidates": candidates,
+            }
+        if usb_state == "unauthorized":
+            return {
+                "target": usb_serial,
+                "ip": candidates[0],
+                "port": default_port,
+                "state": "unauthorized",
+                "candidates": candidates,
+            }
+
+    # 3. Reconexión no destructiva a <cand_ip>:<default_port> solo si el puerto TCP responde
+    for cand_ip in candidates:
+        if not check_tcp_port(cand_ip, default_port, timeout_sec=1.5):
+            continue
+        target = f"{cand_ip}:{default_port}"
+        try:
+            conn_res = subprocess.run(
+                ["adb", "connect", target],
+                capture_output=True,
+                text=True,
+                timeout=6,
+                env=env,
+            )
+            conn_out = ((conn_res.stdout or "") + " " + (conn_res.stderr or "")).lower()
+            st_res = subprocess.run(
+                ["adb", "-s", target, "get-state"],
+                capture_output=True,
+                text=True,
+                timeout=4,
+                env=env,
+            )
+            st_out = ((st_res.stdout or "") + " " + (st_res.stderr or "")).strip().lower()
+            if "unauthorized" in conn_out or "unauthorized" in st_out:
+                return {
+                    "target": target,
+                    "ip": cand_ip,
+                    "port": default_port,
+                    "state": "unauthorized",
+                    "candidates": candidates,
+                }
+            if st_res.returncode == 0 and (st_res.stdout or "").strip() == "device":
+                return {
+                    "target": target,
+                    "ip": cand_ip,
+                    "port": default_port,
+                    "state": "device",
+                    "candidates": candidates,
+                }
+        except Exception:
+            continue
+
+    return {
+        "target": None,
+        "ip": candidates[0],
+        "port": default_port,
+        "state": "offline",
+        "candidates": candidates,
+    }
+
+
 def get_node_uptime(node: Dict[str, Any], env_map: Dict[str, str], ip: Optional[str] = None) -> Tuple[Optional[float], str]:
     """Lee el uptime del nodo segun su tipo (local, ADB, RouterOS o Linux por SSH).
     Devuelve (segundos, texto); (None, "\u2014") si no se puede obtener."""
@@ -188,14 +496,62 @@ def get_node_uptime(node: Dict[str, Any], env_map: Dict[str, str], ip: Optional[
             return secs, _format_uptime(secs)
 
         if n_type == "adb_android":
-            port = node.get("check_port") or 5555
-            target = f"{target_ip}:{port}"
-            subprocess.run(["adb", "connect", target], capture_output=True, text=True, timeout=8, env=clean_env)
-            res = subprocess.run(["adb", "-s", target, "shell", "cat", "/proc/uptime"],
-                                 capture_output=True, text=True, timeout=8, env=clean_env)
-            if res.returncode == 0 and res.stdout.strip():
-                secs = float(res.stdout.split()[0])
-                return secs, _format_uptime(secs)
+            adb_info = _resolve_adb_target(node, env_map, clean_env=clean_env, preferred_ip=ip)
+            target = adb_info.get("target")
+            if adb_info.get("state") != "device" or not target:
+                return None, "\u2014"
+            for cmd in (
+                ["adb", "-s", target, "shell", "cat", "/proc/uptime"],
+                ["adb", "-s", target, "shell", "uptime", "-p"],
+                ["adb", "-s", target, "shell", "uptime"],
+            ):
+                try:
+                    res = subprocess.run(cmd, capture_output=True, text=True, timeout=6, env=clean_env)
+                    if res.returncode == 0 and (res.stdout or "").strip():
+                        secs = _parse_adb_uptime_output(res.stdout)
+                        if secs is not None:
+                            return secs, _format_uptime(secs)
+                except Exception:
+                    continue
+            return None, "\u2014"
+
+        if n_type == "chromecast":
+            cast_port = int(node.get("check_port") or 8008)
+            try:
+                req = urllib.request.Request(
+                    f"http://{target_ip}:{cast_port}/setup/eureka_info",
+                    method="GET",
+                )
+                with urllib.request.urlopen(req, timeout=4) as resp:
+                    data = json.loads(resp.read().decode("utf-8", "ignore"))
+                up = data.get("uptime")
+                if isinstance(up, (int, float)) and up >= 0:
+                    secs = float(up)
+                    return secs, _format_uptime(secs)
+            except Exception:
+                pass
+            adb_port = int(node.get("adb_port") or 5555)
+            target = f"{target_ip}:{adb_port}"
+            try:
+                st = subprocess.run(
+                    ["adb", "-s", target, "get-state"],
+                    capture_output=True, text=True, timeout=4, env=clean_env,
+                )
+                if st.returncode != 0 or st.stdout.strip() != "device":
+                    if check_tcp_port(target_ip, adb_port, timeout_sec=1.5):
+                        subprocess.run(
+                            ["adb", "connect", target],
+                            capture_output=True, text=True, timeout=6, env=clean_env,
+                        )
+                res = subprocess.run(
+                    ["adb", "-s", target, "shell", "cat", "/proc/uptime"],
+                    capture_output=True, text=True, timeout=6, env=clean_env,
+                )
+                if res.returncode == 0 and res.stdout.strip():
+                    secs = float(res.stdout.split()[0])
+                    return secs, _format_uptime(secs)
+            except Exception:
+                pass
             return None, "\u2014"
 
         if n_type == "huawei_ont":
@@ -268,10 +624,46 @@ def get_node_uptime(node: Dict[str, Any], env_map: Dict[str, str], ip: Optional[
 
 
 def check_node_health(node: Dict[str, Any], env_map: Dict[str, str]) -> Dict[str, Any]:
-    """Realiza el Pre-Flight Health Check completo de un nodo (soporta fallback_ips multi-subred)."""
+    """Realiza el Pre-Flight Health Check completo de un nodo (soporta fallback_ips multi-subred y MAC)."""
     resolved = get_resolved_node(node, env_map)
-    candidates = resolved.get("candidate_ips") or [resolved["ip"]]
+    n_type = resolved.get("type", "ssh_linux")
     port = node.get("check_port")
+
+    if n_type == "adb_android":
+        adb_info = _resolve_adb_target(node, env_map)
+        active_ip = adb_info.get("ip") or resolved["ip"]
+        state = adb_info.get("state")
+        if state == "device":
+            is_ping_ok, latency = ping_host(active_ip)
+            up_s, up_txt = get_node_uptime(node, env_map, active_ip)
+            return {
+                "id": node["id"],
+                "name": node["name"],
+                "ip": active_ip,
+                "port": adb_info.get("port") or port,
+                "ping_ok": True,
+                "port_ok": True,
+                "latency_ms": latency if is_ping_ok else 0.0,
+                "status": "ONLINE",
+                "uptime": up_txt,
+                "uptime_s": up_s,
+            }
+        if state == "unauthorized":
+            return {
+                "id": node["id"],
+                "name": node["name"],
+                "ip": active_ip,
+                "port": adb_info.get("port") or port,
+                "ping_ok": True,
+                "port_ok": True,
+                "latency_ms": 0.0,
+                "status": "UNAUTHORIZED",
+                "uptime": "\u2014",
+                "uptime_s": None,
+            }
+        candidates = adb_info.get("candidates") or resolved.get("candidate_ips") or [resolved["ip"]]
+    else:
+        candidates = resolved.get("candidate_ips") or [resolved["ip"]]
 
     best_partial: Optional[Dict[str, Any]] = None
     for cand_ip in candidates:

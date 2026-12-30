@@ -60,6 +60,8 @@ TAB_SPECS = [
     ("modules.tab_opencode_dashboard", "TabOpencodeDashboard"),
     ("modules.tab_rclone", "TabRclone"),
     ("modules.tab_propagation", "TabPropagation"),
+    ("modules.tab_nvidia_usage", "TabNvidiaUsage"),
+    ("modules.tab_opencode_usage", "TabOpencodeUsage"),
 ]
 
 TAB_MODULE_KEYS = [
@@ -76,6 +78,8 @@ TAB_MODULE_KEYS = [
     "tab_opencode_dashboard",
     "tab_rclone",
     "tab_propagation",
+    "tab_nvidia_usage",
+    "tab_opencode_usage",
 ]
 
 
@@ -193,6 +197,8 @@ class FloydIASuiteApp(QMainWindow):
             ("nav_radar.svg", "OpenCode Live", "Cuentas, Motor & Enjambre"),
             ("nav_cloud.svg", "Montador rclone", "Drive, Gmail & Nubes"),
             ("nav_api.svg", "Propagación", "Brave→Chrome, APIs & HP45"),
+            ("nav_radar.svg", "Consumo NVIDIA", "NIM Tokens, Cuentas & Gráficos"),
+            ("nav_radar.svg", "Consumo OpenCode", "Go 3 Cuentas, Cuotas & Gráficos"),
         ]
 
         nav_dir = os.path.join(SUITE_DIR, "assets", "nav")
@@ -751,7 +757,7 @@ def main():
         "--tab",
         type=str,
         default=None,
-        help="Pestaña inicial (reboot, optimizer, cleaner, mcp, radar, apis, harness, diag, miniapps, accesos, opencode, rclone, propagacion)",
+        help="Pestaña inicial (reboot, optimizer, cleaner, mcp, radar, apis, harness, diag, miniapps, accesos, opencode, rclone, propagacion, nvidia, opencode-usage)",
     )
     parser.add_argument("--tray", action="store_true", help="Iniciar minimizado en la bandeja del sistema (System Tray)")
     args = parser.parse_args()
@@ -769,7 +775,9 @@ def main():
         "9": 9, "accesos": 9, "clients": 9, "clientes": 9,
         "10": 10, "opencode": 10, "swarm": 10, "enjambre": 10,
         "11": 11, "rclone": 11, "drives": 11, "mounts": 11,
-        "12": 12, "propagacion": 12, "propagation": 12, "browsers": 12
+        "12": 12, "propagacion": 12, "propagation": 12, "browsers": 12,
+        "13": 13, "nvidia": 13, "nim": 13, "usage": 13,
+        "14": 14, "opencode-usage": 14, "opencode_usage": 14, "go-usage": 14, "cuotas": 14,
     }
     # None = no se especificó --tab: se respeta la pestaña activa de la sesión guardada.
     init_tab = tab_map.get(args.tab.lower()) if args.tab else None
