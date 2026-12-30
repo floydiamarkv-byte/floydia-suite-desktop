@@ -686,3 +686,201 @@ def test_source_copies_are_byte_identical():
         if not b.exists():
             pytest.skip(f"copia espejo incompleta: {rel}")
         assert hashlib.sha256(a.read_bytes()).hexdigest() == hashlib.sha256(b.read_bytes()).hexdigest(), rel
+
+
+# ── REGRESIONES R2 (CLN-01..CLN-09) ───────────────────────────────────────────
+def test_chrome_logout_dry_run_never_modifies_preferences(tmp_path):
+    """CLN-01: Dry-Run jamás debe sobrescribir Preferences ni Local State."""
+    cfg = tmp_path / "config"
+    cache = tmp_path / "cache"
+    p_default = _make_fake_profile(cfg, cache, "Default", with_bitwarden=True)
+
+    pref = p_default / "Preferences"
+    pref.write_text(json.dumps({
+        "account_info": [{"email": "user@gmail.com"}],
+        "google": {"services": {"account_id": "123", "last_signed_in_username": "user@gmail.com"}},
+        "profile": {"name": "Work"},
+    }))
+    local_state = cfg / "Local State"
+    local_state.write_text(json.dumps({
+        "profile": {"info_cache": {"Default": {"gaia_id": "999", "user_name": "user@gmail.com"}}},
+    }))
+
+    pref_hash_before = hashlib.sha256(pref.read_bytes()).hexdigest()
+    ls_hash_before = hashlib.sha256(local_state.read_bytes()).hexdigest()
+
+    results = list(tc.ActionChromeLogout(str(p_default)).execute(really_delete=False, use_sudo=False))
+    assert any(st == "PREVIEW" and "Preferences" in p for _, p, st in results)
+    assert hashlib.sha256(pref.read_bytes()).hexdigest() == pref_hash_before
+    assert hashlib.sha256(local_state.read_bytes()).hexdigest() == ls_hash_before
+
+
+def test_private_mounts_and_dsh_strictly_protected():
+    """CLN-02: Montajes privados, vault-privado y ~/.dsh están en allowlist inmutable."""
+    home = os.path.expanduser("~")
+    protected_paths = [
+        "/mnt/ARCHIVO-PRIVADO-P01-3",
+        "/mnt/ARCHIVO-PRIVADO-P01-3/sub/file.bin",
+        "/media/ARCHIVO-PRIVADO-P01-3",
+        "/media/onedrive_cpp/doc.pdf",
+        os.path.join(home, ".dsh", "profiles", "web", "cordis.patch.yml"),
+        os.path.join(home, ".local", "share", "floydia", "vault-privado", "index.md"),
+    ]
+    for path in protected_paths:
+        assert tc.is_path_strictly_protected(path) is True, path
+
+
+def test_action_vacuum_allows_cookies_with_wal_checkpoint_and_blocks_bitwarden(tmp_path):
+    """CLN-03: ActionVacuum compacta Cookies en WAL y bloquea DBs de Bitwarden/Extensions."""
+    import sqlite3
+
+    prof = tmp_path / "Default"
+    prof.mkdir()
+    cookies_db = prof / "Cookies"
+    conn = sqlite3.connect(str(cookies_db))
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("CREATE TABLE cookies (k TEXT, v TEXT);")
+    for i in range(200):
+        conn.execute("INSERT INTO cookies VALUES (?, ?);", (f"k{i}", "x" * 200))
+    conn.execute("DELETE FROM cookies;")
+    conn.commit()
+    conn.close()
+
+    res = list(tc.ActionVacuum(str(cookies_db)).execute(really_delete=True, use_sudo=False))
+    assert res and res[0][2] == "VACUUMED"
+
+    bw_db = prof / "Extensions" / BITWARDEN / "vault.sqlite"
+    bw_db.parent.mkdir(parents=True)
+    bw_db.write_text("secret")
+    bw_res = list(tc.ActionVacuum(str(bw_db)).execute(really_delete=True, use_sudo=False))
+    assert bw_res and bw_res[0][2] == "PROTECTED"
+
+
+def test_tree_item_change_syncs_back_to_matrix(monkeypatch, tmp_path):
+    """CLN-04: Marcar una opción en el árbol sincroniza hacia la matriz y cabecera."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    cfg = tmp_path / "cfg"
+    cache = tmp_path / "cache"
+    _make_fake_profile(cfg, cache, "Default", with_bitwarden=True)
+    cat = tc.build_chromium_cleaner_category("google_chrome", "Google Chrome", "🌐", str(cfg), str(cache))
+
+    monkeypatch.setattr(tc.TabCleaner, "init_categories", lambda self: setattr(self, "categories", [cat]))
+    widget = tc.TabCleaner()
+    opt_map = widget._tree_option_map()
+    opt_map["google_chrome__Default__history"].setCheckState(0, Qt.CheckState.Checked)
+
+    assert widget.browser_table.item(0, 2).checkState() == Qt.CheckState.Checked
+    assert widget.browser_header.col_states[2] == Qt.CheckState.Checked
+    widget.close()
+    assert app is not None
+
+
+def test_worker_counts_executed_truncated_and_ssh_without_false_warning(monkeypatch, tmp_path):
+    """CLN-05: ActionCommand (EXECUTED) y ActionTruncate (TRUNCATED) cuentan como procesados."""
+    journal = tmp_path / "j.jsonl"
+    monkeypatch.setattr(tc, "CACHE_DIR", str(tmp_path))
+    monkeypatch.setattr(tc, "ACTION_JOURNAL_FILE", str(journal))
+
+    log_file = tmp_path / "app.log"
+    log_file.write_text("hello world\n" * 50)
+
+    opt_cmd = tc.CleanerOption(
+        "system__test_cmd",
+        "Test CMD",
+        "desc",
+        [tc.ActionCommand(["python3", "-c", "print('ok')"], "Test cmd", require_sudo=False)],
+    )
+    opt_trunc = tc.CleanerOption(
+        "system__test_trunc",
+        "Test Trunc",
+        "desc",
+        [tc.ActionTruncate(str(log_file), "Truncate test log")],
+    )
+
+    summaries = []
+    worker = tc.CleanerWorker([opt_cmd, opt_trunc], really_delete=True, auto_close_browsers=False)
+    worker.sig_finished.connect(lambda s: summaries.append(s))
+    worker.run()
+
+    assert summaries and summaries[-1]["status"] == "COMPLETED"
+    assert summaries[-1]["total_files"] == 2
+    assert log_file.read_text() == ""
+
+
+def test_history_sync_warnings_is_per_profile(tmp_path):
+    """CLN-06: Logout en Profile 1 NO debe suprimir el aviso Sync de Default."""
+    cfg = tmp_path / "cfg"
+    cache = tmp_path / "cache"
+    p_def = _make_fake_profile(cfg, cache, "Default", with_bitwarden=False)
+    _make_fake_profile(cfg, cache, "Profile 1", with_bitwarden=False)
+    _write_prefs(p_def, {
+        "account_info": [{"email": "a@gmail.com"}],
+        "sync": {"selected_types_per_account": {"h": {"sync.typed_urls": True}}},
+    })
+
+    cat = tc.build_chromium_cleaner_category("google_chrome", "Google Chrome", "🌐", str(cfg), str(cache))
+    by_id = {o.opt_id: o for o in cat.options}
+
+    warnings = tc.history_sync_warnings([
+        by_id["google_chrome__Default__history"],
+        by_id["google_chrome__Profile 1__google_logout"],
+    ])
+    assert str(p_def) in warnings
+
+    warnings_cleared = tc.history_sync_warnings([
+        by_id["google_chrome__Default__history"],
+        by_id["google_chrome__Default__google_logout"],
+    ])
+    assert warnings_cleared == []
+
+
+def test_action_command_respects_use_sudo_false():
+    """CLN-07b: ActionCommand con require_sudo=True no fuerza sudo -n si use_sudo=False."""
+    act = tc.ActionCommand(["true"], "Privileged cmd", require_sudo=True)
+    res = list(act.execute(really_delete=True, use_sudo=False))
+    assert res and res[0][2] == "PERMISSION_DENIED"
+
+
+def test_safe_presets_skips_sudo_options_when_sudo_inactive(monkeypatch, tmp_path):
+    """CLN-08: Rutina Segura omite opciones requires_sudo=True si Modo Sudo está inactivo."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    cat = tc.CleanerCategory("linux_system", "Sistema", "🐧", "desc")
+    cat.add_option(tc.CleanerOption("system__safe", "Safe", "d", [], default_checked=False, requires_sudo=False))
+    cat.add_option(tc.CleanerOption("system__root", "Root", "d", [], default_checked=False, requires_sudo=True))
+
+    monkeypatch.setattr(tc.TabCleaner, "init_categories", lambda self: setattr(self, "categories", [cat]))
+    monkeypatch.setattr(tc, "get_sudo_mode", lambda: "none")
+    widget = tc.TabCleaner()
+    widget.chk_sudo.setChecked(False)
+    widget.select_safe_presets()
+    selected = {o.opt_id for o in widget.get_selected_options()}
+    assert selected == {"system__safe"}
+    widget.close()
+    assert app is not None
+
+
+def test_firefox_profiles_ini_discovery(tmp_path):
+    """CLN-09: Descubrimiento de Firefox vía profiles.ini genera cache2 y SQLite VACUUM."""
+    ff_cfg = tmp_path / "mozilla" / "firefox"
+    ff_cache = tmp_path / "cache" / "mozilla" / "firefox"
+    prof = ff_cfg / "abcd1234.default-release"
+    prof.mkdir(parents=True)
+    (ff_cache / "abcd1234.default-release" / "cache2").mkdir(parents=True)
+    (ff_cfg / "profiles.ini").write_text(
+        "[Profile0]\nName=default-release\nIsRelative=1\nPath=abcd1234.default-release\n",
+        encoding="utf-8",
+    )
+
+    cat = tc.build_firefox_cleaner_category(base_dir=str(ff_cfg), cache_base=str(ff_cache))
+    assert cat is not None
+    ids = {o.opt_id for o in cat.options}
+    assert "firefox_browser__abcd1234.default-release__web_cache" in ids
+    assert "firefox_browser__abcd1234.default-release__sqlite_vacuum" in ids
+    assert "firefox_browser__abcd1234.default-release__sessions" in ids
