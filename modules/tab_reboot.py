@@ -179,8 +179,8 @@ DEFAULT_NODES: List[Dict[str, Any]] = [
         "order": 6,
         "type": "adb_android",
         "ip_env_key": "S30_TABLET_SMT550_IP",
-        "default_ip": "192.168.100.20",
-        "fallback_ips": ["192.168.1.75", "192.168.100.11"],
+        "default_ip": "192.168.1.75",
+        "fallback_ips": ["192.168.100.20", "192.168.100.11"],
         "user_env_key": None,
         "default_user": None,
         "pass_env_key": None,
@@ -202,6 +202,7 @@ DEFAULT_NODES: List[Dict[str, Any]] = [
         "default_user": None,
         "pass_env_key": None,
         "check_port": 8008,
+        "adb_port": 5555,
         "timeout": 8,
         "warning": None
     },
@@ -648,6 +649,7 @@ class TabReboot(QWidget):
         self.nodes = self.load_nodes_config()
         self.card_widgets: Dict[str, NodeCardWidget] = {}
         self.worker: Optional[QThread] = None
+        self.health_worker: Optional[QThread] = None
 
         self.init_ui()
         self.start_periodic_health_check()
@@ -958,12 +960,14 @@ class TabReboot(QWidget):
     def run_health_check(self):
         if is_worker_running(self.worker):
             return
+        if is_worker_running(getattr(self, "health_worker", None)):
+            return
         self.btn_health.setEnabled(False)
-        self.worker = HealthCheckWorker(self.nodes, self.env_map)
-        self.worker.signals.log.connect(self.log_message)
-        self.worker.signals.health_result.connect(self.handle_health_result)
-        self.worker.signals.finished.connect(lambda: self.btn_health.setEnabled(True))
-        self.worker.start()
+        self.health_worker = HealthCheckWorker(self.nodes, self.env_map)
+        self.health_worker.signals.log.connect(self.log_message)
+        self.health_worker.signals.health_result.connect(self.handle_health_result)
+        self.health_worker.signals.finished.connect(lambda: self.btn_health.setEnabled(True))
+        self.health_worker.start()
 
     def handle_health_result(self, node_id: str, res: dict):
         if node_id in self.card_widgets:
@@ -973,7 +977,7 @@ class TabReboot(QWidget):
         QTimer.singleShot(1000, self.run_health_check)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.run_health_check)
-        self.timer.start(25000)
+        self.timer.start(300000)  # 5 min (evita picos 100% CPU en hAP lite SMIPS)
 
     def confirm_and_start_reboot(self):
         try:
@@ -1069,17 +1073,49 @@ class TabReboot(QWidget):
             else:
                 btn_confirm.setStyleSheet("background-color: #059669; color: #FFFFFF; font-weight: bold; border: 1px solid #10B981; border-radius: 6px; padding: 8px 16px;")
 
+            # Pausar timer periódico mientras el diálogo de confirmación está abierto
+            timer = getattr(self, "timer", None)
+            timer_was_active = False
+            if timer is not None:
+                try:
+                    timer_was_active = bool(timer.isActive())
+                    if timer_was_active:
+                        timer.stop()
+                except Exception:
+                    timer_was_active = False
+
             box.exec()
 
             if box.clickedButton() == btn_confirm:
                 self.start_reboot_sequence(active_nodes, is_dry)
+            elif timer is not None and timer_was_active:
+                try:
+                    timer.start(300000)  # 5 min (evita picos 100% CPU en hAP lite SMIPS)
+                except Exception:
+                    pass
         except Exception as exc:
+            timer = getattr(self, "timer", None)
+            if timer is not None:
+                try:
+                    if not timer.isActive():
+                        timer.start(300000)  # 5 min (evita picos 100% CPU en hAP lite SMIPS)
+                except Exception:
+                    pass
             self.log_message(f"Error al iniciar diálogo de confirmación: {exc}", "ERROR")
             QMessageBox.critical(self, "Error", f"Ocurrió un error al preparar el reinicio:\n{exc}")
 
     def start_reboot_sequence(self, active_nodes: List[Dict[str, Any]], dry_run: bool):
         if is_worker_running(self.worker):
+            self.log_message("Ya hay una secuencia de reinicio en ejecución; espera a que finalice.", "WARN")
             return
+
+        timer = getattr(self, "timer", None)
+        if timer is not None:
+            try:
+                if timer.isActive():
+                    timer.stop()
+            except Exception:
+                pass
 
         self.btn_start.setEnabled(False)
         self.btn_cancel.setEnabled(True)
@@ -1118,40 +1154,49 @@ class TabReboot(QWidget):
         self.lbl_countdown.setText("")
         self.lbl_progress.setText(f"Estado: {msg}")
         self.progress_bar.setValue(100 if success else 0)
+        timer = getattr(self, "timer", None)
+        if timer is not None:
+            try:
+                if not timer.isActive():
+                    timer.start(300000)  # 5 min (evita picos 100% CPU en hAP lite SMIPS)
+            except Exception:
+                pass
         if success:
             QMessageBox.information(self, "Secuencia Finalizada", f"✅ {msg}")
         else:
             QMessageBox.warning(self, "Secuencia Detenida", f"⚠️ {msg}")
 
     def cleanup(self):
-        """Detiene timers y espera el worker sin terminate(); retiene el worker vivo."""
+        """Detiene timers y espera los workers sin terminate(); retiene los vivos."""
         if hasattr(self, "timer") and self.timer is not None:
             self.timer.stop()
             self.timer = None
         self._zombie_workers = [
             w for w in getattr(self, "_zombie_workers", []) if is_worker_running(w)
         ]
-        if self.worker is not None:
-            try:
-                self.worker.disconnect()
-            except (TypeError, RuntimeError, AttributeError):
-                pass
-            stopped = stop_worker(self.worker, timeout_ms=1800)
-            if not stopped:
-                # No anular: el QThread sigue bloqueado en I/O (subprocess/SSH).
-                self._zombie_workers.append(self.worker)
-                self.worker = None
-            else:
-                self.worker = None
+        for attr in ("worker", "health_worker"):
+            w = getattr(self, attr, None)
+            if w is not None:
+                try:
+                    w.disconnect()
+                except (TypeError, RuntimeError, AttributeError):
+                    pass
+                stopped = stop_worker(w, timeout_ms=1800)
+                if not stopped:
+                    # No anular: el QThread sigue bloqueado en I/O (subprocess/SSH).
+                    self._zombie_workers.append(w)
+                setattr(self, attr, None)
 
     def wait_for_shutdown(self, timeout_ms: int = 2000) -> bool:
-        """Contrato FSU-002: verificación real del worker activo y del retenido."""
-        if self.worker is not None:
-            try:
-                if is_worker_running(self.worker):
-                    return False
-            except RuntimeError:
-                pass
+        """Contrato FSU-002: verificación real de los workers activos y retenidos."""
+        for attr in ("worker", "health_worker"):
+            w = getattr(self, attr, None)
+            if w is not None:
+                try:
+                    if is_worker_running(w):
+                        return False
+                except RuntimeError:
+                    pass
         zombies = getattr(self, "_zombie_workers", [])
         try:
             return not any(is_worker_running(w) for w in zombies)

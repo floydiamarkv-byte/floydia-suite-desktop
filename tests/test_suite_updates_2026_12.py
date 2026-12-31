@@ -166,3 +166,106 @@ def test_load_env_safely_strips_inline_comments(tmp_path: Path, monkeypatch):
     assert parsed["API_KEY"] == "abc123"
     assert parsed["PLAIN_KEY"] == "xyz789"
     assert "FULL_COMMENT" not in parsed
+
+
+def test_tab_reboot_single_click_not_blocked_by_health_worker():
+    from unittest.mock import MagicMock
+
+    tab = MagicMock(spec=tab_reboot.TabReboot)
+    tab.nodes = [{"id": "chromecast", "name": "Chromecast", "enabled": True, "default_ip": "192.0.2.50"}]
+    tab.worker = None
+    tab.health_worker = MagicMock()
+    tab.health_worker.isRunning.return_value = True
+    tab.timer = MagicMock()
+    tab.timer.isActive.return_value = True
+    tab.chk_dry_run = MagicMock()
+    tab.chk_dry_run.isChecked.return_value = True
+    tab.log_message = MagicMock()
+    tab.start_reboot_sequence = MagicMock()
+
+    with patch.object(tab_reboot, "QMessageBox") as mock_box_cls:
+        mock_box = MagicMock()
+        mock_box_cls.return_value = mock_box
+        mock_btn = MagicMock()
+        mock_box.addButton.side_effect = [mock_btn, MagicMock()]
+        mock_box.clickedButton.return_value = mock_btn
+
+        tab_reboot.TabReboot.confirm_and_start_reboot(tab)
+
+        tab.timer.stop.assert_called_once()
+        tab.start_reboot_sequence.assert_called_once_with(tab.nodes, True)
+
+
+def test_chromecast_reboot_uses_adb_when_adb_port_configured():
+    node = {
+        "id": "chromecast",
+        "name": "Chromecast (Google Cast)",
+        "type": "chromecast",
+        "ip_env_key": "CHROMECAST_IP",
+        "default_ip": "192.0.2.50",
+        "check_port": 8008,
+        "adb_port": 5555,
+        "timeout": 5,
+    }
+    calls = []
+
+    def fake_run(cmd, capture_output=True, text=True, timeout=None, env=None):
+        calls.append(cmd)
+        m = patch("builtins.object")
+        res = type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+        if cmd[-1] == "get-state":
+            res.returncode = 1
+            res.stderr = "error: device not found"
+        return res
+
+    with patch.object(
+        rwe,
+        "_resolve_adb_target",
+        return_value={"target": "192.0.2.50:5555", "ip": "192.0.2.50", "port": 5555, "state": "device", "candidates": ["192.0.2.50"]},
+    ) as mock_resolve, patch.object(rwe.subprocess, "run", side_effect=fake_run), patch.object(
+        rwe.time, "sleep", return_value=None
+    ), patch.object(
+        rwe.urllib.request, "urlopen", side_effect=AssertionError("HTTP no debía llamarse si ADB tuvo éxito")
+    ):
+        ok, msg = rwe.execute_reboot_node(node, {}, dry_run=False)
+
+    assert ok is True
+    assert "ADB" in msg
+    mock_resolve.assert_called_once()
+    assert any(cmd[-1] == "reboot" for cmd in calls)
+
+
+def test_adb_android_reboot_reuses_active_session_and_falls_back_to_svc():
+    node = {
+        "id": "tablet_sm_t550",
+        "name": "Tablet Samsung SM-T550",
+        "type": "adb_android",
+        "ip_env_key": "S30_TABLET_SMT550_IP",
+        "default_ip": "192.0.2.75",
+        "fallback_ips": ["192.0.2.20"],
+        "check_port": 5555,
+        "timeout": 5,
+    }
+    calls = []
+    state_checks = {"n": 0}
+
+    def fake_run(cmd, capture_output=True, text=True, timeout=None, env=None):
+        calls.append(cmd)
+        if cmd[-1] == "get-state":
+            state_checks["n"] += 1
+            if state_checks["n"] == 1:
+                return type("R", (), {"returncode": 0, "stdout": "device\n", "stderr": ""})()
+            return type("R", (), {"returncode": 1, "stdout": "", "stderr": "error: device offline"})()
+        return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    with patch.object(rwe, "check_node_health", return_value={"ping_ok": False, "ip": "192.0.2.20"}), patch.object(
+        rwe,
+        "_resolve_adb_target",
+        return_value={"target": "192.0.2.75:5555", "ip": "192.0.2.75", "port": 5555, "state": "device", "candidates": ["192.0.2.20", "192.0.2.75"]},
+    ), patch.object(rwe.subprocess, "run", side_effect=fake_run), patch.object(rwe.time, "sleep", return_value=None):
+        ok, msg = rwe.execute_reboot_node(node, {"S30_TABLET_SMT550_IP": "192.0.2.20"}, dry_run=False)
+
+    assert ok is True
+    assert "svc power reboot" in msg
+    assert ["adb", "-s", "192.0.2.75:5555", "reboot"] in calls
+    assert ["adb", "-s", "192.0.2.75:5555", "shell", "svc", "power", "reboot"] in calls

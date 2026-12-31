@@ -38,6 +38,7 @@ REMOTE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 AUTOSTART_DESKTOP = Path.home() / ".config" / "autostart" / "floydia-cloud-mounts.desktop"
 DEFAULT_RCLONE_BIN = Path.home() / ".local" / "bin" / "rclone"
 MOUNTS_BASE = Path("/mnt/nas_nfs/CLOUD")
+_DETACHED_WORKERS: List[Any] = []
 
 
 from modules._paths import find_workspace_root
@@ -1650,11 +1651,19 @@ class TabRclone(QWidget):
             self.refresh_timer.stop()
         if hasattr(self, "net_timer") and self.net_timer is not None:
             self.net_timer.stop()
-        if self.worker is not None:
-            if not stop_worker(self.worker, timeout_ms=timeout_ms):
-                return False
-        if self.net_worker is not None:
-            if not stop_worker(self.net_worker, timeout_ms=timeout_ms):
-                return False
+        clean = True
+        for attr in ("worker", "net_worker"):
+            w = getattr(self, attr, None)
+            if w is not None:
+                if not stop_worker(w, timeout_ms=timeout_ms):
+                    clean = False
+                    try:
+                        w.setParent(None)
+                    except Exception:
+                        pass
+                    if is_worker_running(w):
+                        _DETACHED_WORKERS.append(w)
+                setattr(self, attr, None)
+        _DETACHED_WORKERS[:] = [w for w in _DETACHED_WORKERS if is_worker_running(w)]
         self._zombie_workers = [w for w in self._zombie_workers if is_worker_running(w)]
-        return len(self._zombie_workers) == 0
+        return clean and len(self._zombie_workers) == 0

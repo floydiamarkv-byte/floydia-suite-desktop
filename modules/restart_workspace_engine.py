@@ -430,6 +430,34 @@ def _resolve_adb_target(
                 "candidates": candidates,
             }
 
+    # 2.5 Sondeo directo get-state para sesiones ya registradas en el daemon ADB
+    for cand_ip in candidates:
+        target = f"{cand_ip}:{default_port}"
+        try:
+            st_res = subprocess.run(
+                ["adb", "-s", target, "get-state"],
+                capture_output=True, text=True, timeout=4, env=env,
+            )
+            st_out = ((st_res.stdout or "") + " " + (st_res.stderr or "")).strip().lower()
+            if "unauthorized" in st_out:
+                return {
+                    "target": target,
+                    "ip": cand_ip,
+                    "port": default_port,
+                    "state": "unauthorized",
+                    "candidates": candidates,
+                }
+            if st_res.returncode == 0 and (st_res.stdout or "").strip() == "device":
+                return {
+                    "target": target,
+                    "ip": cand_ip,
+                    "port": default_port,
+                    "state": "device",
+                    "candidates": candidates,
+                }
+        except Exception:
+            pass
+
     # 3. Reconexión no destructiva a <cand_ip>:<default_port> solo si el puerto TCP responde
     for cand_ip in candidates:
         if not check_tcp_port(cand_ip, default_port, timeout_sec=1.5):
@@ -781,6 +809,91 @@ def _is_reboot_disconnect(stderr_text: str, returncode: int) -> bool:
     return any(ind in lower for ind in disconnect_indicators)
 
 
+def _execute_adb_reboot(
+    target: str,
+    n_name: str,
+    clean_env: Dict[str, str],
+    log: Callable[[str, str], None],
+) -> Tuple[bool, str]:
+    """Ejecuta reinicio vía ADB con verificación real de desconexión y fallbacks."""
+    try:
+        log(f"Enviando 'adb reboot' a {n_name} ({target})...", "INFO")
+        subprocess.run(
+            ["adb", "-s", target, "shell", "input", "keyevent", "KEYCODE_WAKEUP"],
+            capture_output=True, text=True, timeout=6, env=clean_env,
+        )
+        res = subprocess.run(
+            ["adb", "-s", target, "reboot"],
+            capture_output=True, text=True, timeout=12, env=clean_env,
+        )
+        out_text = ((res.stdout or "") + " " + (res.stderr or "")).strip()
+        if res.returncode != 0 and _is_reboot_disconnect(out_text, res.returncode):
+            log(f"Orden de reinicio enviada a {n_name} vía ADB (desconexión confirmada).", "SUCCESS")
+            return True, f"Reinicio ADB enviado a {n_name}"
+        if res.returncode == 0:
+            time.sleep(1.5)
+            chk = subprocess.run(
+                ["adb", "-s", target, "get-state"],
+                capture_output=True, text=True, timeout=4, env=clean_env,
+            )
+            if chk.returncode != 0 or (chk.stdout or "").strip().lower() != "device":
+                log(f"Orden de reinicio enviada a {n_name} vía ADB.", "SUCCESS")
+                return True, f"Reinicio ADB enviado a {n_name}"
+            log(
+                f"'adb reboot' devolvió 0 pero {n_name} sigue en estado 'device'; probando fallback 'svc power reboot'...",
+                "WARN",
+            )
+        else:
+            log(
+                f"'adb reboot' devolvió código {res.returncode} ({out_text[:120]}); probando fallback 'svc power reboot'...",
+                "WARN",
+            )
+
+        res_fb = subprocess.run(
+            ["adb", "-s", target, "shell", "svc", "power", "reboot"],
+            capture_output=True, text=True, timeout=12, env=clean_env,
+        )
+        fb_text = ((res_fb.stdout or "") + " " + (res_fb.stderr or "")).strip()
+        if res_fb.returncode != 0 and _is_reboot_disconnect(fb_text, res_fb.returncode):
+            log(f"Orden de reinicio enviada a {n_name} vía 'svc power reboot' (desconexión confirmada).", "SUCCESS")
+            return True, f"Reinicio ADB (svc power reboot) enviado a {n_name}"
+        if res_fb.returncode == 0:
+            time.sleep(1.5)
+            chk2 = subprocess.run(
+                ["adb", "-s", target, "get-state"],
+                capture_output=True, text=True, timeout=4, env=clean_env,
+            )
+            if chk2.returncode != 0 or (chk2.stdout or "").strip().lower() != "device":
+                log(f"Orden de reinicio enviada a {n_name} vía 'svc power reboot'.", "SUCCESS")
+                return True, f"Reinicio ADB (svc power reboot) enviado a {n_name}"
+            log(
+                f"'svc power reboot' devolvió 0 pero {n_name} sigue en estado 'device'; probando fallback 'shell reboot'...",
+                "WARN",
+            )
+
+        res_fb2 = subprocess.run(
+            ["adb", "-s", target, "shell", "reboot"],
+            capture_output=True, text=True, timeout=12, env=clean_env,
+        )
+        fb2_text = ((res_fb2.stdout or "") + " " + (res_fb2.stderr or "")).strip()
+        if res_fb2.returncode == 0 or _is_reboot_disconnect(fb2_text, res_fb2.returncode):
+            log(f"Orden de reinicio enviada a {n_name} vía 'adb shell reboot'.", "SUCCESS")
+            return True, f"Reinicio ADB (shell reboot) enviado a {n_name}"
+
+        err_msg = fb2_text or fb_text or out_text or f"Código de retorno {res_fb2.returncode}"
+        log(f"Error reiniciando {n_name} por ADB: {err_msg}", "ERROR")
+        return False, err_msg
+    except subprocess.TimeoutExpired:
+        log(f"La conexión ADB se cerró (reinicio en curso en {n_name}).", "SUCCESS")
+        return True, f"Reinicio enviado a {n_name} (conexión cerrada)"
+    except FileNotFoundError:
+        log("Error: binario 'adb' no encontrado en el host ejecutor.", "ERROR")
+        return False, "adb no disponible en el host"
+    except Exception as e:
+        log(f"Error reiniciando {n_name} por ADB: {e}", "ERROR")
+        return False, str(e)
+
+
 def execute_reboot_node(
     node: Dict[str, Any],
     env_map: Dict[str, str],
@@ -991,81 +1104,65 @@ def execute_reboot_node(
             log(f"Error reiniciando TP-Link AP ({ip}): {err_msg}", "ERROR")
             return False, err_msg
 
-    # 4.5 Tablet Android vía ADB over network (SM-T550)
+    # 4.5 Tablet / Dispositivo Android vía ADB over network (SM-T550, etc.)
     elif n_type == "adb_android":
-        adb_port = node.get("check_port") or 5555
-        target = f"{ip}:{adb_port}"
+        adb_port = int(node.get("check_port") or 5555)
         try:
-            log(f"Verificando sesión ADB con {n_name} ({target})...", "INFO")
-            st_res = subprocess.run(
-                ["adb", "-s", target, "get-state"],
-                capture_output=True, text=True, timeout=6, env=clean_env,
-            )
-            st_out = ((st_res.stdout or "") + " " + (st_res.stderr or "")).strip().lower()
-            if "unauthorized" in st_out:
-                err_msg = "ADB no autorizado: acepta la clave RSA en la pantalla de la tablet"
-                log(f"Error ADB ({target}): {err_msg}", "ERROR")
+            log(f"Resolviendo sesión ADB para {n_name}...", "INFO")
+            adb_info = _resolve_adb_target(node, env_map, clean_env=clean_env, preferred_ip=ip)
+            if adb_info.get("state") == "unauthorized":
+                err_msg = "ADB no autorizado: acepta la clave RSA en la pantalla del dispositivo"
+                log(f"Error ADB ({adb_info.get('target') or ip}): {err_msg}", "ERROR")
                 return False, err_msg
-            if st_res.returncode != 0 or "device" not in (st_res.stdout or "").strip().lower():
-                log(f"Sesión no activa; conectando vía 'adb connect {target}'...", "INFO")
+            target = adb_info.get("target")
+            if adb_info.get("state") == "device" and target:
+                log(f"Sesión ADB activa reutilizada para {n_name} ({target}).", "INFO")
+                return _execute_adb_reboot(target, n_name, clean_env, log)
+
+            candidates = adb_info.get("candidates") or [ip]
+            last_err = "sin respuesta de adb connect"
+            for cand_ip in candidates:
+                cand_target = f"{cand_ip}:{adb_port}"
+                log(f"Conectando vía 'adb connect {cand_target}'...", "INFO")
                 out_conn = ""
+                connected = False
                 for intento in (1, 2, 3):
-                    res = subprocess.run(["adb", "connect", target], capture_output=True, text=True, timeout=12, env=clean_env)
+                    res = subprocess.run(
+                        ["adb", "connect", cand_target],
+                        capture_output=True, text=True, timeout=12, env=clean_env,
+                    )
                     out_conn = ((res.stdout or "") + " " + (res.stderr or "")).strip()
                     low_conn = out_conn.lower()
                     if "unauthorized" in low_conn:
-                        err_msg = "ADB no autorizado: acepta la clave RSA en la pantalla de la tablet"
-                        log(f"Error ADB ({target}): {err_msg}", "ERROR")
+                        err_msg = "ADB no autorizado: acepta la clave RSA en la pantalla del dispositivo"
+                        log(f"Error ADB ({cand_target}): {err_msg}", "ERROR")
                         return False, err_msg
                     if "connected" in low_conn and "failed" not in low_conn and "cannot" not in low_conn:
+                        connected = True
                         break
-                    log(f"Intento {intento}/3 de adb connect falló: {out_conn[:120]}", "WARN")
+                    log(f"Intento {intento}/3 de adb connect ({cand_target}) falló: {out_conn[:120]}", "WARN")
                     time.sleep(2)
-                low_conn = out_conn.lower()
-                if "connected" not in low_conn or "failed" in low_conn or "cannot" in low_conn:
-                    err_msg = out_conn or "sin respuesta de adb connect"
-                    if "no route to host" in low_conn or "timed out" in low_conn or "host is down" in low_conn:
-                        err_msg += " — el tablet está offline o con WiFi dormido (desbloquear/encender pantalla o revisar IP)"
-                    log(f"Fallo adb connect hacia {target}: {err_msg}", "ERROR")
-                    return False, err_msg
+                if not connected:
+                    last_err = out_conn or last_err
+                    continue
                 st_res2 = subprocess.run(
-                    ["adb", "-s", target, "get-state"],
+                    ["adb", "-s", cand_target, "get-state"],
                     capture_output=True, text=True, timeout=6, env=clean_env,
                 )
                 st_out2 = ((st_res2.stdout or "") + " " + (st_res2.stderr or "")).strip().lower()
                 if "unauthorized" in st_out2:
-                    err_msg = "ADB no autorizado: acepta la clave RSA en la pantalla de la tablet"
-                    log(f"Error ADB ({target}): {err_msg}", "ERROR")
+                    err_msg = "ADB no autorizado: acepta la clave RSA en la pantalla del dispositivo"
+                    log(f"Error ADB ({cand_target}): {err_msg}", "ERROR")
                     return False, err_msg
-                if st_res2.returncode != 0 or "device" not in (st_res2.stdout or "").strip().lower():
-                    err_msg = f"Estado ADB inválido tras conectar: {st_out2 or 'desconocido'}"
-                    log(f"Error ADB ({target}): {err_msg}", "ERROR")
-                    return False, err_msg
-            else:
-                log(f"Sesión ADB activa reutilizada para {n_name} ({target}).", "INFO")
+                if st_res2.returncode == 0 and "device" in (st_res2.stdout or "").strip().lower():
+                    return _execute_adb_reboot(cand_target, n_name, clean_env, log)
+                last_err = f"Estado ADB inválido tras conectar ({cand_target}): {st_out2 or 'desconocido'}"
 
-            log(f"Enviando 'adb reboot' a {n_name} ({target})...", "INFO")
-            subprocess.run(["adb", "-s", target, "shell", "input", "keyevent", "KEYCODE_WAKEUP"], capture_output=True, timeout=6, env=clean_env)
-            res = subprocess.run(["adb", "-s", target, "reboot"], capture_output=True, text=True, timeout=12, env=clean_env)
-            out_text = ((res.stdout or "") + " " + (res.stderr or "")).strip()
-            if res.returncode == 0 or _is_reboot_disconnect(out_text, res.returncode):
-                log(f"Orden de reinicio enviada a {n_name} vía ADB.", "SUCCESS")
-                return True, f"Reinicio ADB enviado a {n_name}"
-            log(f"'adb reboot' devolvió código {res.returncode} ({out_text[:120]}); probando fallback 'svc power reboot'...", "WARN")
-            res_fb = subprocess.run(
-                ["adb", "-s", target, "shell", "svc", "power", "reboot"],
-                capture_output=True, text=True, timeout=12, env=clean_env,
-            )
-            fb_text = ((res_fb.stdout or "") + " " + (res_fb.stderr or "")).strip()
-            if res_fb.returncode == 0 or _is_reboot_disconnect(fb_text, res_fb.returncode):
-                log(f"Orden de reinicio enviada a {n_name} vía 'svc power reboot'.", "SUCCESS")
-                return True, f"Reinicio ADB (svc power reboot) enviado a {n_name}"
-            err_msg = fb_text or out_text or f"Código de retorno {res_fb.returncode}"
-            log(f"Error reiniciando {n_name} por ADB: {err_msg}", "ERROR")
-            return False, err_msg
-        except subprocess.TimeoutExpired:
-            log(f"La conexión ADB se cerró (reinicio en curso en {n_name}).", "SUCCESS")
-            return True, f"Reinicio enviado a {n_name} (conexión cerrada)"
+            low_err = last_err.lower()
+            if "no route to host" in low_err or "timed out" in low_err or "host is down" in low_err:
+                last_err += " — el dispositivo está offline o con WiFi dormido (desbloquear/encender pantalla o revisar IP)"
+            log(f"Fallo adb connect hacia {n_name} ({candidates}): {last_err}", "ERROR")
+            return False, last_err
         except FileNotFoundError:
             log("Error: binario 'adb' no encontrado en el host ejecutor.", "ERROR")
             return False, "adb no disponible en el host"
@@ -1171,8 +1268,28 @@ def execute_reboot_node(
             log(f"Error reiniciando ONT Huawei ({ip}): {err_msg}", "ERROR")
             return False, err_msg
 
-    # 4.8 Chromecast vía Cast HTTP API (:8008/setup/reboot)
+    # 4.8 Chromecast vía ADB (:5555 si está configurado) con fallback Cast HTTP API (:8008/setup/reboot)
     elif n_type == "chromecast":
+        adb_port = node.get("adb_port")
+        if adb_port:
+            try:
+                if _cancelled():
+                    log(f"Reinicio cancelado antes de ejecutar en {n_name}.", "WARN")
+                    return False, "Cancelado por el usuario"
+                adb_node = {**node, "check_port": int(adb_port)}
+                adb_info = _resolve_adb_target(adb_node, env_map, clean_env=clean_env, preferred_ip=ip)
+                target = adb_info.get("target")
+                if adb_info.get("state") == "device" and target:
+                    log(f"Reiniciando {n_name} vía ADB ({target})...", "INFO")
+                    ok_adb, msg_adb = _execute_adb_reboot(target, n_name, clean_env, log)
+                    if ok_adb:
+                        return True, msg_adb
+                    log(f"Fallo reinicio ADB en {n_name} ({msg_adb}); probando Cast HTTP :{node.get('check_port') or 8008}...", "WARN")
+                elif adb_info.get("state") == "unauthorized":
+                    log(f"ADB no autorizado en {n_name}; probando Cast HTTP...", "WARN")
+            except Exception as e_adb:
+                log(f"Aviso intentando ADB en {n_name} ({e_adb}); probando Cast HTTP...", "WARN")
+
         cast_port = int(node.get("check_port") or 8008)
         url = f"http://{ip}:{cast_port}/setup/reboot"
         req_timeout = min(int(node.get("timeout") or 8), 8)
